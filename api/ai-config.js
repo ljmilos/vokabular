@@ -6,11 +6,11 @@ export const AI_MODELS = Object.freeze({
 });
 
 export const AI_TASKS = Object.freeze({
-  dictionary: { tier: "economy", maxTokens: 700 },
+  dictionary: { tier: "economy", maxTokens: 1800 },
   examples:   { tier: "economy", maxTokens: 280 },
   combine:    { tier: "economy", maxTokens: 550 },
-  story:      { tier: "economy", maxTokens: 1400 },
-  cloze:      { tier: "economy", maxTokens: 1200 },
+  story:      { tier: "economy", maxTokens: 3000 },
+  cloze:      { tier: "economy", maxTokens: 2200 },
   chat:       { tier: "quality", maxTokens: 260 },
 });
 
