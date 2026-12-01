@@ -335,48 +335,37 @@ function mosaicShuffle(items, seed) {
   }
   return list;
 }
+// Balanced binary treemap: recursive subdivisions, never one-pixel shelves.
+// Area still represents the chosen score, but scores are compressed for readability.
 function mosaicSquarify(items, width, height) {
   if (!items.length || width <= 0 || height <= 0) return [];
-  const sum = items.reduce((n, item) => n + Math.max(.01, item.weight), 0);
-  const pending = items.map(item => ({...item, area: width * height * Math.max(.01,item.weight) / sum}));
+  const list = items.map(item => ({
+    ...item,
+    layoutWeight: 0.8 + Math.sqrt(Math.max(0.1, item.weight))
+  }));
   const result = [];
-  let x = 0, y = 0, w = width, h = height;
-  const badness = (row, side) => {
-    const areas = row.map(i => i.area), total = areas.reduce((a,b)=>a+b,0);
-    if (!total || !side) return Infinity;
-    const max = Math.max(...areas), min = Math.max(.00001, Math.min(...areas));
-    return Math.max((side*side*max)/(total*total), (total*total)/(side*side*min));
-  };
-  let row=[];
-  const commit = () => {
-    if (!row.length) return;
-    const area = row.reduce((n,i)=>n+i.area,0);
-    if (w >= h) { // horizontal strip through remaining width
-      const strip = area / Math.max(.001, w);
-      let at = x;
-      row.forEach((item,index) => {
-        const tileW = index === row.length-1 ? x+w-at : item.area / Math.max(.001,strip);
-        result.push({...item,x:at,y,w:Math.max(0,tileW),h:Math.max(0,strip)}); at+=tileW;
-      });
-      y+=strip; h=Math.max(0,h-strip);
-    } else { // vertical strip through remaining height
-      const strip = area / Math.max(.001,h);
-      let at=y;
-      row.forEach((item,index)=>{
-        const tileH=index===row.length-1?y+h-at:item.area/Math.max(.001,strip);
-        result.push({...item,x,y:at,w:Math.max(0,strip),h:Math.max(0,tileH)});at+=tileH;
-      });
-      x+=strip;w=Math.max(0,w-strip);
+  const divide = (group, x, y, w, h) => {
+    if (group.length === 1) {
+      result.push({...group[0], x, y, w, h});
+      return;
     }
-    row=[];
+    // Splitting balanced groups prevents tiny slivers at the tail of the mosaic.
+    const splitAt = Math.floor(group.length / 2);
+    const left = group.slice(0, splitAt);
+    const right = group.slice(splitAt);
+    const total = group.reduce((sum, item) => sum + item.layoutWeight, 0);
+    const ratio = left.reduce((sum, item) => sum + item.layoutWeight, 0) / total;
+    if (w >= h) {
+      const cut = w * ratio;
+      divide(left, x, y, cut, h);
+      divide(right, x + cut, y, w - cut, h);
+    } else {
+      const cut = h * ratio;
+      divide(left, x, y, w, cut);
+      divide(right, x, y + cut, w, h - cut);
+    }
   };
-  // Keep the order randomized, but pack into optimal-looking strips.
-  for (const item of pending) {
-    const side = Math.min(w,h);
-    if (row.length && badness([...row,item],side)>badness(row,side)) commit();
-    row.push(item);
-  }
-  commit();
+  divide(list, 0, 0, width, height);
   return result;
 }
 function WordMosaic({words, srsHistory, testHistory, srsSchedules, onOpen, combineMode, selectedIds, onToggleSelection}) {
@@ -426,8 +415,21 @@ function WordMosaic({words, srsHistory, testHistory, srsSchedules, onOpen, combi
     });
   },[words,srsHistory,testHistory,srsSchedules,criterion]);
   const picked=useMemo(()=>limit>0?data.slice(0,limit):data,[data,limit]);
-  const height=Math.max(420,Math.ceil(picked.length/(width<440?2.8:width<760?4.5:7.5))*(width<440?105:105));
-  const tiles=useMemo(()=>mosaicSquarify(mosaicShuffle(picked,shuffleSeed),width,height),[picked,shuffleSeed,width,height]);
+  const mosaicLayout=useMemo(() => {
+    if (!picked.length) return {height:420,tiles:[]};
+    const ordered=mosaicShuffle(picked,shuffleSeed);
+    // Grow the canvas, rather than sacrificing legibility, for large vocabularies.
+    let candidateHeight=Math.max(420,Math.ceil(picked.length*17500/width),
+      Math.ceil(picked.length/Math.max(1,Math.floor(width/140)))*110);
+    let result=[];
+    for (let attempt=0;attempt<24;attempt++) {
+      result=mosaicSquarify(ordered,width,candidateHeight);
+      if (result.every(tile=>tile.w>=96&&tile.h>=72)) break;
+      candidateHeight=Math.ceil(candidateHeight*1.13);
+    }
+    return {height:candidateHeight,tiles:result};
+  },[picked,shuffleSeed,width]);
+  const {height,tiles}=mosaicLayout;
   const chooseCriterion=(value)=>{setCriterion(value);try{localStorage.setItem("vocab_mosaic_criterion",value);}catch{}};
   const chooseLimit=(value)=>{setLimit(value);try{localStorage.setItem("vocab_mosaic_limit",String(value));}catch{}};
   const fieldStyle={background:"var(--v-input)",color:"var(--v-text)",border:"1px solid var(--v-border)",padding:"10px 11px",borderRadius:9,fontSize:12};
@@ -441,7 +443,7 @@ function WordMosaic({words, srsHistory, testHistory, srsSchedules, onOpen, combi
         <button style={buttonStyle} onClick={()=>setShuffleSeed(s=>s+Math.floor(Math.random()*100000)+1)}>⤨ Promeni raspored</button>
       </div>
     </div>
-    <div style={{fontSize:11,color:"var(--v-muted)",marginBottom:12}}>Veća polja znače veću vrednost kriterijuma. Bez istorije reč dobija neutralnu procenu. Boja označava status.</div>
+    <div style={{fontSize:11,color:"var(--v-muted)",marginBottom:12}}>Veća polja znače veću vrednost kriterijuma; veličine su blago izjednačene radi čitljivosti. Bez istorije reč dobija neutralnu procenu. Boja označava status.</div>
     <div ref={rootRef} style={{position:"relative",width:"100%",height,overflow:"hidden",borderRadius:11,background:"var(--v-elevated)"}}>
       {tiles.map(tile=>{
         const word=tile.word, large=tile.w>=175&&tile.h>=90, tiny=tile.w<112||tile.h<66;
