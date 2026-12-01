@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useMemo } from "react";
+import { learningNeedWeight } from "./mosaic-mastery.mjs";
 import { loadSavedStories, saveStoryLocally, deleteStoryLocally, searchSavedStories } from "./story-library.mjs";
 
 // Surface provider and Preview configuration errors instead of hiding them.
@@ -373,7 +374,7 @@ function WordMosaic({words, srsHistory, testHistory, srsSchedules, onOpen, combi
   const [width, setWidth] = useState(960);
   const [shuffleSeed, setShuffleSeed] = useState(17);
   const [criterion, setCriterion] = useState(() => {
-    try { return localStorage.getItem("vocab_mosaic_criterion") || "difficulty"; } catch { return "difficulty"; }
+    try { return localStorage.getItem("vocab_mosaic_criterion") || "mastery"; } catch { return "difficulty"; }
   });
   const [limit, setLimit] = useState(() => {
     try { return Number(localStorage.getItem("vocab_mosaic_limit")) || 0; } catch { return 0; }
@@ -392,26 +393,26 @@ function WordMosaic({words, srsHistory, testHistory, srsSchedules, onOpen, combi
   const data = useMemo(() => {
     const history = {};
     for (const r of srsHistory || []) {
-      const id = String(r.word_id); const v=history[id] || {total:0,errors:0,hard:0,last:null};
-      v.total++; if (r.rating === "again") v.errors++; if (r.rating === "hard") v.hard++;
-      const time = new Date(r.reviewed_at).getTime();if (Number.isFinite(time)) v.last=Math.max(v.last||0,time);
+      const id = String(r.word_id); const v=history[id] || {total:0,errors:0,hard:0,good:0,last:null,events:[]};
+      v.total++; if (r.rating === "again") v.errors++; if (r.rating === "hard") v.hard++; if (r.rating === "good") v.good++;
+      const time = new Date(r.reviewed_at).getTime();if (Number.isFinite(time)) { v.last=Math.max(v.last||0,time); v.events.push({time,grade:r.rating}); }
       history[id]=v;
     }
     for (const r of testHistory || []) {
-      const id=String(r.word_id);const v=history[id] || {total:0,errors:0,hard:0,last:null};
-      v.total++;if(!r.correct)v.errors++;
-      const time=new Date(r.answered_at).getTime();if(Number.isFinite(time))v.last=Math.max(v.last||0,time);
+      const id=String(r.word_id);const v=history[id] || {total:0,errors:0,hard:0,good:0,last:null,events:[]};
+      v.total++;if(!r.correct)v.errors++;else v.good++;
+      const time=new Date(r.answered_at).getTime();if(Number.isFinite(time)) {v.last=Math.max(v.last||0,time);v.events.push({time,grade:r.correct?"good":"again"});}
       history[id]=v;
     }
     const now=Date.now();
     return words.map(word => {
-      const id=String(word.id), stats=history[id] || {total:0,errors:0,hard:0,last:null};
+      const id=String(word.id), stats=history[id] || {total:0,errors:0,hard:0,good:0,last:null,events:[]};
       const schedule=srsSchedules[id];
       // Bayesian smoothing: sparse history should not dominate the diagram.
       const difficulty=(stats.errors + stats.hard*.6 + 1.5)/(stats.total+4);
       const delay=schedule?.due_at ? Math.max(0,(now-new Date(schedule.due_at).getTime())/86400000) : 0;
-      const scores={difficulty:1+Math.min(7,difficulty*8),errors:1+Math.min(7,stats.errors*1.35),reviews:1+Math.min(7,stats.total*.6),overdue:1+Math.min(7,delay*.7),priority:1+Math.min(7,difficulty*5+Math.min(2,delay*.4))};
-      return {word,stats,delay,weight:scores[criterion] || scores.difficulty};
+      const scores={mastery:learningNeedWeight(word,stats,schedule),difficulty:1+Math.min(7,difficulty*8),errors:1+Math.min(7,stats.errors*1.35),reviews:1+Math.min(7,stats.total*.6),overdue:1+Math.min(7,delay*.7),priority:1+Math.min(7,difficulty*5+Math.min(2,delay*.4))};
+      return {word,stats,delay,weight:scores[criterion] || scores.mastery};
     });
   },[words,srsHistory,testHistory,srsSchedules,criterion]);
   const picked=useMemo(()=>limit>0?data.slice(0,limit):data,[data,limit]);
@@ -438,19 +439,19 @@ function WordMosaic({words, srsHistory, testHistory, srsSchedules, onOpen, combi
     <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",flexWrap:"wrap",gap:12,marginBottom:12}}>
       <div><strong style={{fontSize:18}}>▦ Mozaik reči</strong><div style={{fontSize:12,color:"var(--v-muted)",marginTop:3}}>Slagalica · veličina označava izabrani kriterijum</div></div>
       <div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}}>
-        <label style={{fontSize:12,color:"var(--v-muted)"}}>Veličina po: <select style={fieldStyle} value={criterion} onChange={e=>chooseCriterion(e.target.value)}><option value="difficulty">Težini pamćenja</option><option value="priority">Prioritetu učenja</option><option value="errors">Broju grešaka</option><option value="reviews">Broju pokušaja</option><option value="overdue">Kašnjenju ponavljanja</option></select></label>
+        <label style={{fontSize:12,color:"var(--v-muted)"}}>Veličina po: <select style={fieldStyle} value={criterion} onChange={e=>chooseCriterion(e.target.value)}><option value="mastery">Napretku učenja (preporučeno)</option><option value="difficulty">Težini pamćenja</option><option value="priority">Prioritetu učenja</option><option value="errors">Broju grešaka</option><option value="reviews">Broju pokušaja</option><option value="overdue">Kašnjenju ponavljanja</option></select></label>
         <label style={{fontSize:12,color:"var(--v-muted)"}}>Reči: <select style={fieldStyle} value={limit} onChange={e=>chooseLimit(Number(e.target.value))}><option value={0}>Sve ({words.length})</option><option value={20}>Prvih 20</option><option value={40}>Prvih 40</option><option value={80}>Prvih 80</option></select></label>
         <button style={buttonStyle} onClick={()=>setShuffleSeed(s=>s+Math.floor(Math.random()*100000)+1)}>⤨ Promeni raspored</button>
       </div>
     </div>
-    <div style={{fontSize:11,color:"var(--v-muted)",marginBottom:12}}>Veća polja znače veću vrednost kriterijuma; veličine su blago izjednačene radi čitljivosti. Bez istorije reč dobija neutralnu procenu. Boja označava status.</div>
+    <div style={{fontSize:11,color:"var(--v-muted)",marginBottom:12}}>Za „Napredak učenja“ nove neučene reči su najveće; redovni tačni odgovori i uspešna SRS ponavljanja ih smanjuju. „Ne znam“ ih zadržava velikim. Ostali kriterijumi prikazuju druge metrike. Boja označava ručni status.</div>
     <div ref={rootRef} style={{position:"relative",width:"100%",height,overflow:"hidden",borderRadius:11,background:"var(--v-elevated)"}}>
       {tiles.map(tile=>{
         const word=tile.word, large=tile.w>=175&&tile.h>=90, tiny=tile.w<112||tile.h<66;
         const tint=word.status === "known" ? "var(--v-knownBg)" : word.status === "learning" ? "var(--v-learningBg)" : "var(--v-newBg)";
         const border=word.status === "known" ? "#22a36a" : word.status === "learning" ? "#e05a77" : "#4b98ee";
         const selected=combineMode&&selectedIds.includes(word.id);
-        return <button type="button" key={String(word.id)} title={`${word.word} — ${word.translation || ""} | Pokušaja: ${tile.stats.total}, grešaka: ${tile.stats.errors}, težih: ${tile.stats.hard}`} onClick={()=>combineMode?onToggleSelection(word.id):onOpen(word)}
+        return <button type="button" key={String(word.id)} title={`${word.word} — ${word.translation || ""} | Pokušaja: ${tile.stats.total}, tačnih: ${tile.stats.good}, grešaka: ${tile.stats.errors}, težih: ${tile.stats.hard} | Vrednost kriterijuma: ${tile.weight.toFixed(1)}`} onClick={()=>combineMode?onToggleSelection(word.id):onOpen(word)}
           style={{position:"absolute",left:tile.x+2,top:tile.y+2,width:Math.max(1,tile.w-4),height:Math.max(1,tile.h-4),background:selected?"var(--v-selectedBg)":tint,border:`1px solid ${selected?"var(--v-accent)":border+"66"}`,borderLeft:`3px solid ${border}`,color:"var(--v-text)",borderRadius:Math.min(12,Math.max(4,tile.h*.10)),padding:tiny?5:large?14:9,display:"flex",flexDirection:"column",justifyContent:"center",alignItems:"flex-start",gap:large?5:2,overflow:"hidden",textAlign:"left",cursor:"pointer",boxSizing:"border-box",boxShadow:"0 2px 9px rgba(0,0,0,.04)",transition:"filter .15s"}}>
           <strong style={{fontSize:tiny?11:large?Math.min(24,Math.max(16,tile.w/10)):14,fontFamily:"Georgia,serif",fontStyle:"italic",lineHeight:1.15,maxWidth:"100%",whiteSpace:"normal",overflowWrap:"anywhere",display:"-webkit-box",WebkitBoxOrient:"vertical",WebkitLineClamp:tiny?2:3,overflow:"hidden"}}>{word.word}</strong>
           {!tiny&&<span style={{fontSize:large?13:11,color:"var(--v-muted)",maxWidth:"100%",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{word.wordSr||word.translation}</span>}
