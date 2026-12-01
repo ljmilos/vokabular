@@ -1988,8 +1988,9 @@ export default function VocabTracker() {
             <h4 style={{fontSize:16,margin:"4px 0 12px"}}>Potrošnja tokena i procenjena cena</h4>
             <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(175px,1fr))",gap:10}}>
               {[
-                ["Ova sesija",aiSessionUsage],
-                ["Ukupno u ovom browseru",aiLifetimeUsage]
+                ["Trenutna prijava",aiCurrentSessionUsage],
+                ["Ukupno za moj nalog",aiReportedUsage],
+                ["Ovog meseca",aiMonthlyUsage.find(row=>row.month===new Date().toISOString().slice(0,7))||emptyUsage()]
               ].map(([name,usage])=><div key={name} style={{padding:15,border:"1px solid var(--v-border)",borderRadius:12,background:"var(--v-elevated)"}}>
                 <div style={{fontSize:12,color:"var(--v-muted)",marginBottom:8}}>{name}</div>
                 <div style={{fontSize:24,color:"var(--v-text)",fontWeight:700,fontVariantNumeric:"tabular-nums"}}>{(usage.input+usage.output).toLocaleString("sr-RS")}</div>
@@ -1997,9 +1998,59 @@ export default function VocabTracker() {
                 <div style={{fontSize:12,color:"var(--v-accent)",fontWeight:700,marginTop:8}}>{aiMoney(usage.cost)} USD · {usage.calls} poziva</div>
               </div>)}
             </div>
+            <div style={{fontSize:12,color:aiCloudStatus==="ready"?"#22a36a":"#d97706",margin:"12px 0",lineHeight:1.6}}>
+              {aiCloudStatus==="ready"
+                ?"✓ Istorija naloga je povezana sa Supabase-om. Lokalni i sinhronizovani zapisi se ne dupliraju."
+                :aiCloudStatus==="loading"
+                  ?"Učitavam istoriju naloga iz Supabase-a…"
+                  :"⚠ Istorija naloga još nije dostupna: "+aiCloudStatus+" Trenutno vidiš samo evidenciju ovog browsera; za zbir između uređaja potrebno je primeniti SQL migraciju."}
+            </div>
             <p style={{fontSize:12,color:"var(--v-muted)",lineHeight:1.55}}>
-              Brojimo stvarne input/output tokene koje Claude vrati za AI pozive od uvođenja ove funkcije. Cena je procena prema standardnom cenovniku, bez eventualnih cache tarifa, popusta i poreza. Ovo nije celokupna istorija Anthropic naloga. Sesija se resetuje osvežavanjem stranice; zbir ostaje u ovom browseru.
+              Sesija traje od prijave do ručne odjave ili isteka Supabase prijave i ne resetuje se osvežavanjem stranice.
+              Ukupna evidencija obuhvata nove AI pozive zabeležene od aktivacije praćenja i sve sinhronizovane lokalne zapise.
+              Ranije potrošene tokene nije moguće naknadno precizno rasporediti po mesecima.
+              Cena je procena na osnovu modela i input/output tokena, ne zvaničan obračun Anthropic-a.
             </p>
+            <section style={{border:"1px solid var(--v-border)",borderRadius:13,padding:16,margin:"18px 0",background:"var(--v-elevated)"}}>
+              <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:10,flexWrap:"wrap"}}>
+                <div><h4 style={{fontSize:17,margin:"0 0 5px"}}>Potrošnja po mesecima</h4><div style={{fontSize:12,color:"var(--v-muted)"}}>Procenjeni trošak (USD) · jedan stubac = jedan mesec</div></div>
+                <select aria-label="Period prikaza AI potrošnje" value={aiUsageRange} onChange={e=>setAiUsageRange(e.target.value)}
+                  style={{background:"var(--v-input)",color:"var(--v-text)",border:"1px solid var(--v-border)",padding:"9px 10px",borderRadius:8}}>
+                  <option value="12m">Poslednjih 12 meseci</option><option value="all">Svi evidentirani meseci</option>
+                </select>
+              </div>
+              {aiVisibleMonths.length===0?<div style={{color:"var(--v-muted)",fontSize:13,padding:"26px 0",textAlign:"center"}}>Još nema zabeležene AI potrošnje.</div>:<>
+                <div role="img" aria-label="Grafikon mesečnih procenjenih AI troškova" style={{display:"flex",alignItems:"end",gap:12,padding:"22px 5px 4px",minHeight:165,overflowX:"auto"}}>
+                  {aiVisibleMonths.map(row=><div key={row.month} title={row.month+" · "+aiMoney(row.cost)} style={{flex:"1 0 60px",maxWidth:130,display:"flex",flexDirection:"column",alignItems:"center",gap:5}}>
+                    <span style={{fontSize:10,fontWeight:700,color:"var(--v-text)",fontVariantNumeric:"tabular-nums"}}>{aiMoney(row.cost)}</span>
+                    <div style={{height:125,width:"100%",display:"flex",alignItems:"end",justifyContent:"center",borderBottom:"1px solid var(--v-border)"}}>
+                      <div style={{height:Math.max(3,Math.round(row.cost/aiGraphMaximum*116))+"px",width:"65%",minWidth:20,background:"var(--v-accent)",opacity:.86,borderRadius:"6px 6px 0 0"}}/>
+                    </div>
+                    <span style={{fontSize:11,color:"var(--v-muted)"}}>{row.month.slice(5)+"/"+row.month.slice(2,4)}</span>
+                  </div>)}
+                </div>
+                <div style={{overflowX:"auto",marginTop:16}}>
+                  <table style={{borderCollapse:"collapse",width:"100%",fontSize:12,fontVariantNumeric:"tabular-nums"}}>
+                    <thead><tr style={{color:"var(--v-muted)",borderBottom:"1px solid var(--v-border)",textAlign:"right"}}>
+                      <th style={{textAlign:"left",padding:"10px 8px"}}>Mesec</th>
+                      <th style={{padding:"10px 8px"}}>Pozivi</th>
+                      <th style={{padding:"10px 8px"}}>Ulazni</th>
+                      <th style={{padding:"10px 8px"}}>Izlazni</th>
+                      <th style={{padding:"10px 8px"}}>Ukupno tokena</th>
+                      <th style={{padding:"10px 8px"}}>Trošak USD</th>
+                    </tr></thead>
+                    <tbody>{[...aiVisibleMonths].reverse().map(row=><tr key={row.month} style={{borderBottom:"1px solid var(--v-border)",textAlign:"right"}}>
+                      <td style={{textAlign:"left",padding:"10px 8px",color:"var(--v-text)",fontWeight:700}}>{row.month}</td>
+                      <td style={{padding:"10px 8px"}}>{row.calls}</td>
+                      <td style={{padding:"10px 8px"}}>{row.input.toLocaleString("sr-RS")}</td>
+                      <td style={{padding:"10px 8px"}}>{row.output.toLocaleString("sr-RS")}</td>
+                      <td style={{padding:"10px 8px",fontWeight:700}}>{(row.input+row.output).toLocaleString("sr-RS")}</td>
+                      <td style={{padding:"10px 8px",fontWeight:700,color:"var(--v-accent)"}}>{aiMoney(row.cost)}</td>
+                    </tr>)}</tbody>
+                  </table>
+                </div>
+              </>}
+            </section>
             <div style={{borderTop:"1px solid var(--v-border)",paddingTop:17,marginTop:12}}>
               <h4 style={{margin:"0 0 8px",fontSize:16}}>Preostali AI budžet (USD)</h4>
               <div style={{fontSize:27,fontWeight:750,color:"var(--v-text)",marginBottom:6}}>{aiRemainingBudget===null?"Nije podešeno":aiMoney(aiRemainingBudget)}</div>
