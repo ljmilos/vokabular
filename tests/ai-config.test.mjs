@@ -19,3 +19,9 @@ test("dictionary and chat use distinct configurable tiers", () => {
   assert.equal(resolveAiTask("dictionary").model, AI_MODELS.economy);
   assert.equal(resolveAiTask("chat").model, AI_MODELS.quality);
 });
+
+test("allowed override is used while arbitrary models are rejected", () => {
+ assert.equal(resolveAiTask("dictionary","claude-sonnet-5-5").model,"claude-sonnet-5-5");
+ assert.equal(resolveAiTask("dictionary","claude-opus-5-5").model,"claude-opus-5-5");
+ assert.equal(resolveAiTask("dictionary","claude-invented-999").model,AI_MODELS.economy);
+});
