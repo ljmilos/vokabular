@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useMemo } from "react";
+import { loadSavedStories, saveStoryLocally, deleteStoryLocally, searchSavedStories } from "./story-library.mjs";
 
 // Surface provider and Preview configuration errors instead of hiding them.
 async function readClaudeResponse(response) {
@@ -513,6 +514,10 @@ export default function VocabTracker() {
   const [aiLabBusy, setAiLabBusy] = useState(false);
   const [aiLabError, setAiLabError] = useState("");
   const [aiLabStory, setAiLabStory] = useState(null);
+  const [savedAiStories, setSavedAiStories] = useState([]);
+  const [storyLibraryOpen, setStoryLibraryOpen] = useState(false);
+  const [storyLibraryQuery, setStoryLibraryQuery] = useState("");
+  const [storyLibraryError, setStoryLibraryError] = useState("");
   const [aiLabExercises, setAiLabExercises] = useState([]);
   const [aiLabExerciseIndex, setAiLabExerciseIndex] = useState(0);
   const [aiLabAnswer, setAiLabAnswer] = useState("");
@@ -642,6 +647,39 @@ export default function VocabTracker() {
     }).catch(error=>{if(!cancelled){setInsightsError(error.message);setInsightsReady(false);}});
     return ()=>{cancelled=true;};
   },[user?.id,token]);
+
+  // Biblioteka priča je odvojena po nalogu i čuva se u ovom browseru.
+  useEffect(() => {
+    if (!user?.id) { setSavedAiStories([]); setStoryLibraryError(""); return; }
+    try { setSavedAiStories(loadSavedStories(user.id)); setStoryLibraryError(""); }
+    catch (e) { setSavedAiStories([]); setStoryLibraryError(e.message || "Biblioteka nije dostupna."); }
+  }, [user?.id]);
+
+  const saveCurrentAiStory = () => {
+    if (!aiLabStory || !user?.id) return;
+    try {
+      const story = { ...aiLabStory, id: aiLabStory.id || crypto.randomUUID() };
+      setSavedAiStories(saveStoryLocally(user.id, story));
+      setAiLabStory(story);
+      showToast("Priča sačuvana u ovom browseru ✓");
+    } catch (e) { showToast(e.message || "Čuvanje priče nije uspelo.", "#ef4444"); }
+  };
+
+  const openSavedAiStory = story => {
+    setAiLabStory(story);
+    setAiLabMode("story");
+    setAiLabShowTranslation(false);
+    setAiLabError("");
+    setStoryLibraryOpen(false);
+  };
+
+  const removeSavedAiStory = id => {
+    if (!user?.id || !window.confirm("Obrisati ovu sačuvanu priču?")) return;
+    try {
+      setSavedAiStories(deleteStoryLocally(user.id, id));
+      showToast("Priča obrisana iz biblioteke.");
+    } catch (e) { showToast(e.message || "Brisanje nije uspelo.", "#ef4444"); }
+  };
 
   // Centralni katalog, ne izvodimo opcije iz tagova pojedinačnih reči.
   const allTags=[...tagCatalog].sort((a,b)=>a.localeCompare(b,"sr"));
@@ -1107,7 +1145,12 @@ export default function VocabTracker() {
             !data.paragraphs.every(p => typeof p === "string" && p.trim()) ||
             typeof data.serbian !== "string" || !data.serbian.trim() ||
             typeof data.titleSr !== "string" || !data.titleSr.trim()) throw new Error("Priča nije pravilno generisana.");
-        setAiLabStory(data);
+        setAiLabStory({
+          ...data,
+          id: crypto.randomUUID(),
+          selectionWords: aiLabChosenWords.map(w => w.word),
+          category: aiLabSelectedTag === "all" ? "Sve reči" : aiLabSelectedTag
+        });
       } else if (mode === "cloze") {
         const text = await requestAiLearning(`Create exactly 5 B1-B2 English cloze exercises using these words/phrases: ${aiLabVocabulary}. Each exercise must have a complete grammatical English sentence containing one target word once. Return ONLY JSON {"exercises":[{"sentence":"Sentence with _____ replacing the missing target word or phrase","answer":"exact English missing word/phrase","translation":"Serbian translation of full sentence","hint":"short Serbian hint"}]}. All five should be meaningful and different. No markdown.`, 1800, "cloze");
         const data = parseAiLearningJson(text);
@@ -1563,13 +1606,48 @@ export default function VocabTracker() {
             </button>
           </div>
           {aiLabError && <div className="v8-error" role="alert">{aiLabError}</div>}
+          {aiLabMode === "story" && <div style={{marginTop:12,marginBottom:8}}>
+            <button type="button" className="v8-secondary" onClick={()=>setStoryLibraryOpen(v=>!v)}>
+              📚 Moje priče ({savedAiStories.length}) {storyLibraryOpen ? "▴" : "▾"}
+            </button>
+            <span style={{fontSize:12,color:"var(--v-muted)",marginLeft:12}}>Čuvaju se u ovom browseru. Otvaranje ne troši AI tokene.</span>
+          </div>}
+          {aiLabMode === "story" && storyLibraryOpen && <section className="v8-card" style={{marginBottom:16}}>
+            <div className="v8-eyebrow">BIBLIOTEKA AI PRIČA</div>
+            <input type="search" value={storyLibraryQuery} onChange={e=>setStoryLibraryQuery(e.target.value)}
+              placeholder="Pretraži naslove, tekst ili reči..." aria-label="Pretraga sačuvanih priča"
+              style={{width:"100%",boxSizing:"border-box",padding:"11px 12px",margin:"12px 0",background:"var(--v-input)",color:"var(--v-text)",border:"1px solid var(--v-border)",borderRadius:9}} />
+            {storyLibraryError && <div className="v8-error">{storyLibraryError}</div>}
+            {!savedAiStories.length ? <p style={{color:"var(--v-muted)"}}>Još nema sačuvanih priča. Generiši priču, pa klikni „Sačuvaj priču“.</p> :
+              !searchSavedStories(savedAiStories, storyLibraryQuery).length ? <p style={{color:"var(--v-muted)"}}>Nema priča za ovu pretragu.</p> :
+              searchSavedStories(savedAiStories, storyLibraryQuery).map(story=><div key={story.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,padding:"12px 0",borderBottom:"1px solid var(--v-border)",flexWrap:"wrap"}}>
+                <div style={{flex:"1 1 220px",minWidth:0}}>
+                  <strong>{story.title}</strong>
+                  {story.titleSr && <div style={{fontSize:13,color:"var(--v-muted)",marginTop:3}}>{story.titleSr}</div>}
+                  <div style={{fontSize:11,color:"var(--v-muted)",marginTop:5}}>
+                    {story.savedAt ? new Date(story.savedAt).toLocaleDateString("sr-RS") : ""}
+                    {story.selectionWords?.length ? " · " + story.selectionWords.join(", ") : ""}
+                  </div>
+                </div>
+                <div style={{display:"flex",gap:8}}>
+                  <button type="button" className="v8-secondary" onClick={()=>openSavedAiStory(story)}>Otvori</button>
+                  <button type="button" className="v8-secondary" onClick={()=>removeSavedAiStory(story.id)} title="Obriši sačuvanu priču">Obriši</button>
+                </div>
+              </div>)}
+          </section>}
           <div className="v8-focus">Reči za vežbu: {aiLabChosenWords.length ? aiLabChosenWords.map(w=>w.word).join(" · ") : "Nema reči za izabranu kategoriju"}</div>
           {aiLabMode === "story" && (
             <section className="v8-card">
               {aiLabStory ? <>
                 <div className="v8-eyebrow">ORIGINALNA AI PRIČA</div><h3>{aiLabStory.title || "Your story"}</h3>
                 {(aiLabStory.paragraphs || []).map((paragraph,i)=><p key={i} className="v8-story"><ClickableSentence text={paragraph} /></p>)}
-                <button className="v8-secondary" onClick={()=>setAiLabShowTranslation(x=>!x)}>{aiLabShowTranslation?"Sakrij prevod":"Prikaži prevod na srpski"}</button>
+                <div style={{display:"flex",gap:10,alignItems:"center",flexWrap:"wrap",marginBottom:12}}>
+                  <button className="v8-secondary" onClick={()=>setAiLabShowTranslation(x=>!x)}>{aiLabShowTranslation?"Sakrij prevod":"Prikaži prevod na srpski"}</button>
+                  <button className="v8-primary" type="button" disabled={savedAiStories.some(story=>story.id===aiLabStory.id)}
+                    onClick={saveCurrentAiStory}>
+                    {savedAiStories.some(story=>story.id===aiLabStory.id) ? "✓ Sačuvano" : "💾 Sačuvaj priču"}
+                  </button>
+                </div>
                 {aiLabShowTranslation && <div className="v8-translation"><div style={{fontWeight:700,fontSize:18,marginBottom:14}}>{aiLabStory.titleSr || "Prevod naslova nije dostupan."}</div>{aiLabStory.serbian || "Prevod nije dostupan."}</div>}
                 <div className="v8-tip">Možeš da označiš nepoznatu reč u priči i dodaš je u rečnik koristeći postojeći meni.</div>
               </> : <div className="v8-empty">Klikni „Generiši priču“ da dobiješ kratak engleski tekst sa rečima iz svog rečnika.</div>}
