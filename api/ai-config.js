@@ -14,6 +14,13 @@ export const AI_TASKS = Object.freeze({
   chat:       { tier: "quality", maxTokens: 260 },
 });
 
+// Server-owned cost estimates, USD per 1,000,000 input/output tokens.
+export const AI_PRICING_USD_PER_MILLION = Object.freeze({
+  "claude-haiku-5-5": { input: 0.10, output: 0.50 },
+  "claude-sonnet-5-5": { input: 2.00, output: 10.00 },
+  "claude-opus-5-5": { input: 4.00, output: 20.00 },
+});
+
 export const SELECTABLE_MODELS = Object.freeze([
   "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5",
 ]);
