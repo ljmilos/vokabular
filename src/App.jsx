@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useMemo } from "react";
 import { AI_MODEL_OPTIONS, AI_CATEGORIES, DEFAULT_AI_MODELS, emptyUsage, readAiSettings, saveAiModels, saveRemainingBudget, recordAiUsage } from "./ai-usage.mjs";
+import { ensureLoginSession, endLoginSession, getTokenExpiry, addLocalUsageEvent, readLocalUsageEvents, sumUsageEvents, usageByMonth, mergeById } from "./ai-usage-history.mjs";
 import { learningNeedWeight, learningProgressPercent } from "./mosaic-mastery.mjs";
 import { loadSavedStories, saveStoryLocally, deleteStoryLocally, searchSavedStories } from "./story-library.mjs";
 
@@ -479,6 +480,11 @@ export default function VocabTracker() {
   const [user, setUser] = useState(null);
   const [aiSelectedModels, setAiSelectedModels] = useState({...DEFAULT_AI_MODELS});
   const [aiSessionUsage, setAiSessionUsage] = useState(emptyUsage);
+  const [aiLoginSession, setAiLoginSession] = useState(null);
+  const [aiLocalEvents, setAiLocalEvents] = useState([]);
+  const [aiCloudEvents, setAiCloudEvents] = useState([]);
+  const [aiCloudStatus, setAiCloudStatus] = useState("loading");
+  const [aiUsageRange, setAiUsageRange] = useState("all");
   const [aiLifetimeUsage, setAiLifetimeUsage] = useState(emptyUsage);
   const [aiRemainingBudget, setAiRemainingBudget] = useState(null);
   const [aiBudgetInput, setAiBudgetInput] = useState("");
@@ -596,13 +602,39 @@ export default function VocabTracker() {
   const [isMobile, setIsMobile] = useState(typeof window !== "undefined" && window.innerWidth < 600); // NEW
   const debounceRef = useRef(null);
 
-  // Per-account settings and history are stored in this browser, not the Claude billing account.
+  // A login session spans page refreshes, but ends on logout or token expiry.
+  const clearSignedInSession = (userId) => {
+    endLoginSession(userId,window.localStorage);
+    window.localStorage.removeItem("sb_token");
+    setUser(null);
+    setToken(null);
+    setWords([]);
+    setAiLoginSession(null);
+  };
+  const reloadAiCloudEvents = async (userId,accessToken) => {
+    if (!userId || !accessToken) return;
+    try {
+      const response=await fetch(`${SUPABASE_URL}/rest/v1/vocab_ai_usage_events?select=id,user_id,session_id,task,model,input_tokens,output_tokens,estimated_cost_usd,created_at&order=created_at.desc&limit=10000`,{
+        headers:{apikey:SUPABASE_KEY,Authorization:"Bearer "+accessToken}
+      });
+      if(!response.ok)throw new Error(response.status===404?"SQL migracija još nije primenjena.":"Evidencija nije dostupna (HTTP "+response.status+").");
+      const rows=await response.json();
+      setAiCloudEvents(Array.isArray(rows)?rows:[]);
+      setAiCloudStatus("ready");
+    } catch(error) {
+      setAiCloudStatus(error.message||"Evidencija nije dostupna.");
+    }
+  };
   useEffect(() => {
     aiUsageUserRef.current=user?.id || null;
-    setAiSessionUsage(emptyUsage());
-    if (!user?.id) {
+    if (!user?.id || !token) {
       setAiSelectedModels({...DEFAULT_AI_MODELS});
+      setAiSessionUsage(emptyUsage());
       setAiLifetimeUsage(emptyUsage());
+      setAiLoginSession(null);
+      setAiLocalEvents([]);
+      setAiCloudEvents([]);
+      setAiCloudStatus("loading");
       setAiRemainingBudget(null);
       setAiBudgetInput("");
       return;
@@ -612,22 +644,50 @@ export default function VocabTracker() {
     setAiLifetimeUsage(current.total);
     setAiRemainingBudget(current.remaining);
     setAiBudgetInput(current.remaining===null?"":current.remaining.toFixed(4));
-  },[user?.id]);
+    const session=ensureLoginSession(user.id,window.localStorage,()=>crypto.randomUUID());
+    setAiLoginSession(session);
+    const local=readLocalUsageEvents(user.id,window.localStorage);
+    setAiLocalEvents(local);
+    setAiSessionUsage(sumUsageEvents(local.filter(e=>e.session_id===session.id)));
+    setAiCloudStatus("loading");
+    reloadAiCloudEvents(user.id,token);
+  },[user?.id,token]);
 
-  const trackAiUsage=(data,task)=>{
+  // The existing Supabase token has no automatic refresh workflow. An expired
+  // token ends the login session; refresh does not.
+  useEffect(()=>{
+    if(!user?.id||!token)return;
+    const checkExpiry=()=>{
+      const expires=getTokenExpiry(token);
+      if(expires!==null && Date.now()>=expires)clearSignedInSession(user.id);
+    };
+    checkExpiry();
+    const interval=setInterval(checkExpiry,30000);
+    window.addEventListener("focus",checkExpiry);
+    return ()=>{clearInterval(interval);window.removeEventListener("focus",checkExpiry);};
+  },[user?.id,token]);
+
+  const trackAiUsage=(data,task,requestId,sessionId)=>{
     const id=aiUsageUserRef.current;
     if(!id)return;
     const entry=recordAiUsage(id,data,window.localStorage);
     if(!entry)return;
+    const event={
+      id:requestId,session_id:sessionId,task,
+      model:data.model,input_tokens:entry.delta.input,
+      output_tokens:entry.delta.output,estimated_cost_usd:entry.delta.cost,
+      created_at:new Date().toISOString()
+    };
+    setAiLocalEvents(addLocalUsageEvent(id,event,window.localStorage));
     setAiLifetimeUsage(entry.total);
     setAiRemainingBudget(entry.remaining);
-    setAiSessionUsage(prev=>({
-      calls:prev.calls+entry.delta.calls,
-      input:prev.input+entry.delta.input,
-      output:prev.output+entry.delta.output,
-      cost:prev.cost+entry.delta.cost
-    }));
+    if(token)reloadAiCloudEvents(id,token);
   };
+  const aiCombinedEvents=mergeById(aiCloudEvents,aiLocalEvents);
+  const aiReportedUsage=sumUsageEvents(aiCombinedEvents);
+  const aiCurrentSessionUsage=sumUsageEvents(aiCombinedEvents.filter(e=>e.session_id===aiLoginSession?.id));
+  const aiMonthlyUsage=usageByMonth(aiCombinedEvents);
+  const aiVisibleMonths=aiUsageRange==="12m" ? aiMonthlyUsage.slice(-12) : aiMonthlyUsage;
   const changeAiModel=(task,model)=>{
     if(!user?.id)return;
     const selected=saveAiModels(user.id,{...aiSelectedModels,[task]:model},window.localStorage);
