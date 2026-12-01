@@ -1,6 +1,5 @@
-import { resolveAiTask } from "./ai-config.js";
+import { resolveAiTask, AI_PRICING_USD_PER_MILLION } from "./ai-config.js";
 import { randomUUID } from "node:crypto";
-import { AI_MODEL_OPTIONS } from "../src/ai-usage.mjs";
 
 export default async function handler(req, res) {
   res.setHeader("Cache-Control", "no-store");
@@ -71,7 +70,7 @@ export default async function handler(req, res) {
     // must not prevent Claude from returning a paid-for response.
     if (response.ok && data?.usage && Number.isFinite(data.usage.input_tokens) &&
       Number.isFinite(data.usage.output_tokens)) {
-      const price = AI_MODEL_OPTIONS.find(entry => entry.id === options.model);
+      const price = AI_PRICING_USD_PER_MILLION[options.model];
       const validUuid = value => typeof value === "string" &&
         /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
       if (price && validUuid(body?.session_id)) {
