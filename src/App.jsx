@@ -1101,11 +1101,12 @@ export default function VocabTracker() {
     setAiLabBusy(true);
     try {
       if (mode === "story") {
-        const text = await requestAiLearning(`Create an original short, coherent B1-B2 English story (120-180 words) naturally using these vocabulary entries: ${aiLabVocabulary}. Include the given English words naturally; do not force all if unnatural. Provide a full natural Serbian translation. Reply ONLY JSON: {"title":"English title","paragraphs":["English paragraph 1","English paragraph 2","English paragraph 3"],"serbian":"Complete Serbian translation","usedWords":["English word"]}. No markdown.`, 2600, "story");
+        const text = await requestAiLearning(`Create an original short, coherent B1-B2 English story (120-180 words) naturally using these vocabulary entries: ${aiLabVocabulary}. Include the given English words naturally; do not force all if unnatural. Provide a full natural Serbian translation of both the title and story. Reply ONLY JSON: {"title":"English title","titleSr":"Natural Serbian translation of title","paragraphs":["English paragraph 1","English paragraph 2","English paragraph 3"],"serbian":"Complete Serbian translation","usedWords":["English word"]}. No markdown.`, 2600, "story");
         const data = parseAiLearningJson(text);
         if (!Array.isArray(data.paragraphs) || !data.paragraphs.length ||
             !data.paragraphs.every(p => typeof p === "string" && p.trim()) ||
-            typeof data.serbian !== "string") throw new Error("Priča nije pravilno generisana.");
+            typeof data.serbian !== "string" || !data.serbian.trim() ||
+            typeof data.titleSr !== "string" || !data.titleSr.trim()) throw new Error("Priča nije pravilno generisana.");
         setAiLabStory(data);
       } else if (mode === "cloze") {
         const text = await requestAiLearning(`Create exactly 5 B1-B2 English cloze exercises using these words/phrases: ${aiLabVocabulary}. Each exercise must have a complete grammatical English sentence containing one target word once. Return ONLY JSON {"exercises":[{"sentence":"Sentence with _____ replacing the missing target word or phrase","answer":"exact English missing word/phrase","translation":"Serbian translation of full sentence","hint":"short Serbian hint"}]}. All five should be meaningful and different. No markdown.`, 1800, "cloze");
@@ -1569,7 +1570,7 @@ export default function VocabTracker() {
                 <div className="v8-eyebrow">ORIGINALNA AI PRIČA</div><h3>{aiLabStory.title || "Your story"}</h3>
                 {(aiLabStory.paragraphs || []).map((paragraph,i)=><p key={i} className="v8-story"><ClickableSentence text={paragraph} /></p>)}
                 <button className="v8-secondary" onClick={()=>setAiLabShowTranslation(x=>!x)}>{aiLabShowTranslation?"Sakrij prevod":"Prikaži prevod na srpski"}</button>
-                {aiLabShowTranslation && <div className="v8-translation">{aiLabStory.serbian || "Prevod nije dostupan."}</div>}
+                {aiLabShowTranslation && <div className="v8-translation"><div style={{fontWeight:700,fontSize:18,marginBottom:14}}>{aiLabStory.titleSr || "Prevod naslova nije dostupan."}</div>{aiLabStory.serbian || "Prevod nije dostupan."}</div>}
                 <div className="v8-tip">Možeš da označiš nepoznatu reč u priči i dodaš je u rečnik koristeći postojeći meni.</div>
               </> : <div className="v8-empty">Klikni „Generiši priču“ da dobiješ kratak engleski tekst sa rečima iz svog rečnika.</div>}
             </section>
