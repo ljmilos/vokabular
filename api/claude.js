@@ -10,7 +10,7 @@ export default async function handler(req, res) {
   try {
     const body = typeof req.body === "string" ? JSON.parse(req.body) : req.body;
     const task = typeof body?.task === "string" ? body.task : "";
-    const options = resolveAiTask(task);
+    const options = resolveAiTask(task, body?.model);
     if (!options) return res.status(400).json({ error: { message: "Unknown AI task." } });
 
     const messages = body?.messages;
