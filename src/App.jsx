@@ -1,4 +1,31 @@
 import { useState, useEffect, useRef, useMemo } from "react";
+import { learningNeedWeight } from "./mosaic-mastery.mjs";
+import { loadSavedStories, saveStoryLocally, deleteStoryLocally, searchSavedStories } from "./story-library.mjs";
+
+// Surface provider and Preview configuration errors instead of hiding them.
+async function readClaudeResponse(response) {
+  const data = await response.json().catch(() => null);
+  if (!response.ok || data?.error) {
+    const detail = data?.error?.message || data?.message || "Nepoznata greška AI servisa.";
+    throw new Error(`AI (${response.status}): ${detail}`);
+  }
+  const content = data?.content?.filter(part => part.type === "text").map(part => part.text).join("\n") || "";
+  if (!content.trim()) throw new Error("AI servis je vratio prazan odgovor.");
+  if (data.stop_reason === "max_tokens") throw new Error("AI odgovor je odsečen (max_tokens). Pokušaj ponovo.");
+  return content.trim();
+}
+
+function parseClaudeJson(text) {
+  const cleaned = text.replace(/^\`\`\`(?:json)?\s*/i, "").replace(/\s*\`\`\`$/, "").trim();
+  return JSON.parse(cleaned);
+}
+
+// Shared concise prompt for standard and quick-add dictionary lookups.
+function dictionaryPrompt(term) {
+  return `Serbian B1 English dictionary. Input: "${term}". Detect source language.
+Return ONLY valid JSON with: {"wordEn":"English term","wordSr":"Serbian translation","partOfSpeech":"noun/verb/etc","ipa":"/IPA/","synonyms":["English synonym"],"sentences":[{"en":"Natural English example","sr":"Serbian translation"}]}.
+Always place English in wordEn and Serbian in wordSr. Give 3–10 accurate synonyms (fewer if none), and exactly 3 varied, natural B1–B2 example sentences. No markdown.`;
+}
 
 const SUPABASE_URL = "https://evajlksybjhnqvrykimf.supabase.co";
 const SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImV2YWpsa3N5YmpobnF2cnlraW1mIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA2NzY4NjgsImV4cCI6MjA5NjI1Mjg2OH0.WAdG0kvqXNPtgivfZwPxFDOUnmnEk95rYokK0gSRXa4";
@@ -309,48 +336,37 @@ function mosaicShuffle(items, seed) {
   }
   return list;
 }
+// Balanced binary treemap: recursive subdivisions, never one-pixel shelves.
+// Area still represents the chosen score, but scores are compressed for readability.
 function mosaicSquarify(items, width, height) {
   if (!items.length || width <= 0 || height <= 0) return [];
-  const sum = items.reduce((n, item) => n + Math.max(.01, item.weight), 0);
-  const pending = items.map(item => ({...item, area: width * height * Math.max(.01,item.weight) / sum}));
+  const list = items.map(item => ({
+    ...item,
+    layoutWeight: 0.8 + Math.sqrt(Math.max(0.1, item.weight))
+  }));
   const result = [];
-  let x = 0, y = 0, w = width, h = height;
-  const badness = (row, side) => {
-    const areas = row.map(i => i.area), total = areas.reduce((a,b)=>a+b,0);
-    if (!total || !side) return Infinity;
-    const max = Math.max(...areas), min = Math.max(.00001, Math.min(...areas));
-    return Math.max((side*side*max)/(total*total), (total*total)/(side*side*min));
-  };
-  let row=[];
-  const commit = () => {
-    if (!row.length) return;
-    const area = row.reduce((n,i)=>n+i.area,0);
-    if (w >= h) { // horizontal strip through remaining width
-      const strip = area / Math.max(.001, w);
-      let at = x;
-      row.forEach((item,index) => {
-        const tileW = index === row.length-1 ? x+w-at : item.area / Math.max(.001,strip);
-        result.push({...item,x:at,y,w:Math.max(0,tileW),h:Math.max(0,strip)}); at+=tileW;
-      });
-      y+=strip; h=Math.max(0,h-strip);
-    } else { // vertical strip through remaining height
-      const strip = area / Math.max(.001,h);
-      let at=y;
-      row.forEach((item,index)=>{
-        const tileH=index===row.length-1?y+h-at:item.area/Math.max(.001,strip);
-        result.push({...item,x,y:at,w:Math.max(0,strip),h:Math.max(0,tileH)});at+=tileH;
-      });
-      x+=strip;w=Math.max(0,w-strip);
+  const divide = (group, x, y, w, h) => {
+    if (group.length === 1) {
+      result.push({...group[0], x, y, w, h});
+      return;
     }
-    row=[];
+    // Splitting balanced groups prevents tiny slivers at the tail of the mosaic.
+    const splitAt = Math.floor(group.length / 2);
+    const left = group.slice(0, splitAt);
+    const right = group.slice(splitAt);
+    const total = group.reduce((sum, item) => sum + item.layoutWeight, 0);
+    const ratio = left.reduce((sum, item) => sum + item.layoutWeight, 0) / total;
+    if (w >= h) {
+      const cut = w * ratio;
+      divide(left, x, y, cut, h);
+      divide(right, x + cut, y, w - cut, h);
+    } else {
+      const cut = h * ratio;
+      divide(left, x, y, w, cut);
+      divide(right, x, y + cut, w, h - cut);
+    }
   };
-  // Keep the order randomized, but pack into optimal-looking strips.
-  for (const item of pending) {
-    const side = Math.min(w,h);
-    if (row.length && badness([...row,item],side)>badness(row,side)) commit();
-    row.push(item);
-  }
-  commit();
+  divide(list, 0, 0, width, height);
   return result;
 }
 function WordMosaic({words, srsHistory, testHistory, srsSchedules, onOpen, combineMode, selectedIds, onToggleSelection}) {
@@ -358,7 +374,15 @@ function WordMosaic({words, srsHistory, testHistory, srsSchedules, onOpen, combi
   const [width, setWidth] = useState(960);
   const [shuffleSeed, setShuffleSeed] = useState(17);
   const [criterion, setCriterion] = useState(() => {
-    try { return localStorage.getItem("vocab_mosaic_criterion") || "difficulty"; } catch { return "difficulty"; }
+    try {
+      // Select learning progress once on upgrading; then preserve future user choices.
+      if (!localStorage.getItem("vocab_mosaic_mastery_v1")) {
+        localStorage.setItem("vocab_mosaic_mastery_v1", "1");
+        localStorage.setItem("vocab_mosaic_criterion", "mastery");
+        return "mastery";
+      }
+      return localStorage.getItem("vocab_mosaic_criterion") || "mastery";
+    } catch { return "mastery"; }
   });
   const [limit, setLimit] = useState(() => {
     try { return Number(localStorage.getItem("vocab_mosaic_limit")) || 0; } catch { return 0; }
@@ -377,31 +401,44 @@ function WordMosaic({words, srsHistory, testHistory, srsSchedules, onOpen, combi
   const data = useMemo(() => {
     const history = {};
     for (const r of srsHistory || []) {
-      const id = String(r.word_id); const v=history[id] || {total:0,errors:0,hard:0,last:null};
-      v.total++; if (r.rating === "again") v.errors++; if (r.rating === "hard") v.hard++;
-      const time = new Date(r.reviewed_at).getTime();if (Number.isFinite(time)) v.last=Math.max(v.last||0,time);
+      const id = String(r.word_id); const v=history[id] || {total:0,errors:0,hard:0,good:0,last:null,events:[]};
+      v.total++; if (r.rating === "again") v.errors++; if (r.rating === "hard") v.hard++; if (r.rating === "good") v.good++;
+      const time = new Date(r.reviewed_at).getTime();if (Number.isFinite(time)) { v.last=Math.max(v.last||0,time); v.events.push({time,grade:r.rating}); }
       history[id]=v;
     }
     for (const r of testHistory || []) {
-      const id=String(r.word_id);const v=history[id] || {total:0,errors:0,hard:0,last:null};
-      v.total++;if(!r.correct)v.errors++;
-      const time=new Date(r.answered_at).getTime();if(Number.isFinite(time))v.last=Math.max(v.last||0,time);
+      const id=String(r.word_id);const v=history[id] || {total:0,errors:0,hard:0,good:0,last:null,events:[]};
+      v.total++;if(!r.correct)v.errors++;else v.good++;
+      const time=new Date(r.answered_at).getTime();if(Number.isFinite(time)) {v.last=Math.max(v.last||0,time);v.events.push({time,grade:r.correct?"good":"again"});}
       history[id]=v;
     }
     const now=Date.now();
     return words.map(word => {
-      const id=String(word.id), stats=history[id] || {total:0,errors:0,hard:0,last:null};
+      const id=String(word.id), stats=history[id] || {total:0,errors:0,hard:0,good:0,last:null,events:[]};
       const schedule=srsSchedules[id];
       // Bayesian smoothing: sparse history should not dominate the diagram.
       const difficulty=(stats.errors + stats.hard*.6 + 1.5)/(stats.total+4);
       const delay=schedule?.due_at ? Math.max(0,(now-new Date(schedule.due_at).getTime())/86400000) : 0;
-      const scores={difficulty:1+Math.min(7,difficulty*8),errors:1+Math.min(7,stats.errors*1.35),reviews:1+Math.min(7,stats.total*.6),overdue:1+Math.min(7,delay*.7),priority:1+Math.min(7,difficulty*5+Math.min(2,delay*.4))};
-      return {word,stats,delay,weight:scores[criterion] || scores.difficulty};
+      const scores={mastery:learningNeedWeight(word,stats,schedule),difficulty:1+Math.min(7,difficulty*8),errors:1+Math.min(7,stats.errors*1.35),reviews:1+Math.min(7,stats.total*.6),overdue:1+Math.min(7,delay*.7),priority:1+Math.min(7,difficulty*5+Math.min(2,delay*.4))};
+      return {word,stats,delay,weight:scores[criterion] || scores.mastery};
     });
   },[words,srsHistory,testHistory,srsSchedules,criterion]);
   const picked=useMemo(()=>limit>0?data.slice(0,limit):data,[data,limit]);
-  const height=Math.max(420,Math.ceil(picked.length/(width<440?2.8:width<760?4.5:7.5))*(width<440?105:105));
-  const tiles=useMemo(()=>mosaicSquarify(mosaicShuffle(picked,shuffleSeed),width,height),[picked,shuffleSeed,width,height]);
+  const mosaicLayout=useMemo(() => {
+    if (!picked.length) return {height:420,tiles:[]};
+    const ordered=mosaicShuffle(picked,shuffleSeed);
+    // Grow the canvas, rather than sacrificing legibility, for large vocabularies.
+    let candidateHeight=Math.max(420,Math.ceil(picked.length*17500/width),
+      Math.ceil(picked.length/Math.max(1,Math.floor(width/140)))*110);
+    let result=[];
+    for (let attempt=0;attempt<24;attempt++) {
+      result=mosaicSquarify(ordered,width,candidateHeight);
+      if (result.every(tile=>tile.w>=96&&tile.h>=72)) break;
+      candidateHeight=Math.ceil(candidateHeight*1.13);
+    }
+    return {height:candidateHeight,tiles:result};
+  },[picked,shuffleSeed,width]);
+  const {height,tiles}=mosaicLayout;
   const chooseCriterion=(value)=>{setCriterion(value);try{localStorage.setItem("vocab_mosaic_criterion",value);}catch{}};
   const chooseLimit=(value)=>{setLimit(value);try{localStorage.setItem("vocab_mosaic_limit",String(value));}catch{}};
   const fieldStyle={background:"var(--v-input)",color:"var(--v-text)",border:"1px solid var(--v-border)",padding:"10px 11px",borderRadius:9,fontSize:12};
@@ -410,19 +447,19 @@ function WordMosaic({words, srsHistory, testHistory, srsSchedules, onOpen, combi
     <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",flexWrap:"wrap",gap:12,marginBottom:12}}>
       <div><strong style={{fontSize:18}}>▦ Mozaik reči</strong><div style={{fontSize:12,color:"var(--v-muted)",marginTop:3}}>Slagalica · veličina označava izabrani kriterijum</div></div>
       <div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}}>
-        <label style={{fontSize:12,color:"var(--v-muted)"}}>Veličina po: <select style={fieldStyle} value={criterion} onChange={e=>chooseCriterion(e.target.value)}><option value="difficulty">Težini pamćenja</option><option value="priority">Prioritetu učenja</option><option value="errors">Broju grešaka</option><option value="reviews">Broju pokušaja</option><option value="overdue">Kašnjenju ponavljanja</option></select></label>
+        <label style={{fontSize:12,color:"var(--v-muted)"}}>Veličina po: <select style={fieldStyle} value={criterion} onChange={e=>chooseCriterion(e.target.value)}><option value="mastery">Napretku učenja (preporučeno)</option><option value="difficulty">Težini pamćenja</option><option value="priority">Prioritetu učenja</option><option value="errors">Broju grešaka</option><option value="reviews">Broju pokušaja</option><option value="overdue">Kašnjenju ponavljanja</option></select></label>
         <label style={{fontSize:12,color:"var(--v-muted)"}}>Reči: <select style={fieldStyle} value={limit} onChange={e=>chooseLimit(Number(e.target.value))}><option value={0}>Sve ({words.length})</option><option value={20}>Prvih 20</option><option value={40}>Prvih 40</option><option value={80}>Prvih 80</option></select></label>
         <button style={buttonStyle} onClick={()=>setShuffleSeed(s=>s+Math.floor(Math.random()*100000)+1)}>⤨ Promeni raspored</button>
       </div>
     </div>
-    <div style={{fontSize:11,color:"var(--v-muted)",marginBottom:12}}>Veća polja znače veću vrednost kriterijuma. Bez istorije reč dobija neutralnu procenu. Boja označava status.</div>
+    <div style={{fontSize:11,color:"var(--v-muted)",marginBottom:12}}>Za „Napredak učenja“ nove neučene reči su najveće; redovni tačni odgovori i uspešna SRS ponavljanja ih smanjuju. „Ne znam“ ih zadržava velikim. Ostali kriterijumi prikazuju druge metrike. Boja označava ručni status.</div>
     <div ref={rootRef} style={{position:"relative",width:"100%",height,overflow:"hidden",borderRadius:11,background:"var(--v-elevated)"}}>
       {tiles.map(tile=>{
         const word=tile.word, large=tile.w>=175&&tile.h>=90, tiny=tile.w<112||tile.h<66;
         const tint=word.status === "known" ? "var(--v-knownBg)" : word.status === "learning" ? "var(--v-learningBg)" : "var(--v-newBg)";
         const border=word.status === "known" ? "#22a36a" : word.status === "learning" ? "#e05a77" : "#4b98ee";
         const selected=combineMode&&selectedIds.includes(word.id);
-        return <button type="button" key={String(word.id)} title={`${word.word} — ${word.translation || ""} | Pokušaja: ${tile.stats.total}, grešaka: ${tile.stats.errors}, težih: ${tile.stats.hard}`} onClick={()=>combineMode?onToggleSelection(word.id):onOpen(word)}
+        return <button type="button" key={String(word.id)} title={`${word.word} — ${word.translation || ""} | Pokušaja: ${tile.stats.total}, tačnih: ${tile.stats.good}, grešaka: ${tile.stats.errors}, težih: ${tile.stats.hard} | Vrednost kriterijuma: ${tile.weight.toFixed(1)}`} onClick={()=>combineMode?onToggleSelection(word.id):onOpen(word)}
           style={{position:"absolute",left:tile.x+2,top:tile.y+2,width:Math.max(1,tile.w-4),height:Math.max(1,tile.h-4),background:selected?"var(--v-selectedBg)":tint,border:`1px solid ${selected?"var(--v-accent)":border+"66"}`,borderLeft:`3px solid ${border}`,color:"var(--v-text)",borderRadius:Math.min(12,Math.max(4,tile.h*.10)),padding:tiny?5:large?14:9,display:"flex",flexDirection:"column",justifyContent:"center",alignItems:"flex-start",gap:large?5:2,overflow:"hidden",textAlign:"left",cursor:"pointer",boxSizing:"border-box",boxShadow:"0 2px 9px rgba(0,0,0,.04)",transition:"filter .15s"}}>
           <strong style={{fontSize:tiny?11:large?Math.min(24,Math.max(16,tile.w/10)):14,fontFamily:"Georgia,serif",fontStyle:"italic",lineHeight:1.15,maxWidth:"100%",whiteSpace:"normal",overflowWrap:"anywhere",display:"-webkit-box",WebkitBoxOrient:"vertical",WebkitLineClamp:tiny?2:3,overflow:"hidden"}}>{word.word}</strong>
           {!tiny&&<span style={{fontSize:large?13:11,color:"var(--v-muted)",maxWidth:"100%",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{word.wordSr||word.translation}</span>}
@@ -488,6 +525,10 @@ export default function VocabTracker() {
   const [aiLabBusy, setAiLabBusy] = useState(false);
   const [aiLabError, setAiLabError] = useState("");
   const [aiLabStory, setAiLabStory] = useState(null);
+  const [savedAiStories, setSavedAiStories] = useState([]);
+  const [storyLibraryOpen, setStoryLibraryOpen] = useState(false);
+  const [storyLibraryQuery, setStoryLibraryQuery] = useState("");
+  const [storyLibraryError, setStoryLibraryError] = useState("");
   const [aiLabExercises, setAiLabExercises] = useState([]);
   const [aiLabExerciseIndex, setAiLabExerciseIndex] = useState(0);
   const [aiLabAnswer, setAiLabAnswer] = useState("");
@@ -618,6 +659,39 @@ export default function VocabTracker() {
     return ()=>{cancelled=true;};
   },[user?.id,token]);
 
+  // Biblioteka priča je odvojena po nalogu i čuva se u ovom browseru.
+  useEffect(() => {
+    if (!user?.id) { setSavedAiStories([]); setStoryLibraryError(""); return; }
+    try { setSavedAiStories(loadSavedStories(user.id)); setStoryLibraryError(""); }
+    catch (e) { setSavedAiStories([]); setStoryLibraryError(e.message || "Biblioteka nije dostupna."); }
+  }, [user?.id]);
+
+  const saveCurrentAiStory = () => {
+    if (!aiLabStory || !user?.id) return;
+    try {
+      const story = { ...aiLabStory, id: aiLabStory.id || crypto.randomUUID() };
+      setSavedAiStories(saveStoryLocally(user.id, story));
+      setAiLabStory(story);
+      showToast("Priča sačuvana u ovom browseru ✓");
+    } catch (e) { showToast(e.message || "Čuvanje priče nije uspelo.", "#ef4444"); }
+  };
+
+  const openSavedAiStory = story => {
+    setAiLabStory(story);
+    setAiLabMode("story");
+    setAiLabShowTranslation(false);
+    setAiLabError("");
+    setStoryLibraryOpen(false);
+  };
+
+  const removeSavedAiStory = id => {
+    if (!user?.id || !window.confirm("Obrisati ovu sačuvanu priču?")) return;
+    try {
+      setSavedAiStories(deleteStoryLocally(user.id, id));
+      showToast("Priča obrisana iz biblioteke.");
+    } catch (e) { showToast(e.message || "Brisanje nije uspelo.", "#ef4444"); }
+  };
+
   // Centralni katalog, ne izvodimo opcije iz tagova pojedinačnih reči.
   const allTags=[...tagCatalog].sort((a,b)=>a.localeCompare(b,"sr"));
   const createCatalogTag=async(e)=>{
@@ -708,12 +782,11 @@ export default function VocabTracker() {
     try {
       const res = await fetch("/api/claude", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model: "claude-sonnet-4-5", max_tokens: 500, messages: [{ role: "user", content: `You are a dictionary for a Serbian B1 English learner. User typed: "${word.trim()}". Detect if English or Serbian. RULE: wordEn MUST always be the English word/phrase, wordSr MUST always be the Serbian word/phrase. If user typed Serbian, translate to English for wordEn. If user typed English, translate to Serbian for wordSr. Include 3-10 English synonyms (only real synonyms, as many as truly exist). 3 natural example sentences in English with Serbian translations, varied contexts. Reply ONLY valid JSON, no markdown:\n{"wordEn":"ENGLISH word","wordSr":"SRPSKA rec","partOfSpeech":"type","ipa":"/IPA pronunciation/","synonyms":["syn1","syn2","syn3"],"sentences":[{"en":"s1","sr":"p1"},{"en":"s2","sr":"p2"},{"en":"s3","sr":"p3"}]}` }] })
+        body: JSON.stringify({ task: "dictionary", max_tokens: 1600, messages: [{ role: "user", content: dictionaryPrompt(word.trim()) }] })
       });
-      const data = await res.json();
-      const text = data.content?.find(b => b.type === "text")?.text || "";
-      setAiData(JSON.parse(text.replace(/```json|```/g, "").trim()));
-    } catch (e) { setAiError("Greška pri učitavanju. Pokušaj ponovo."); }
+      const text = await readClaudeResponse(res);
+      setAiData(parseClaudeJson(text));
+    } catch (e) { setAiError(e?.message || "Greška pri učitavanju. Pokušaj ponovo."); }
     setAiLoading(false);
   };
 
@@ -723,14 +796,13 @@ export default function VocabTracker() {
     try {
       const res = await fetch("/api/claude", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model: "claude-sonnet-4-5", max_tokens: 200, messages: [{ role: "user", content: `Give me 1 NEW example sentence for "${word}", NOT these:\n${currentSentences?.map(s => "- " + (s.en || s)).join("\n")}\nReply ONLY JSON object:\n{"en":"new sentence","sr":"prevod na srpski"}` }] })
+        body: JSON.stringify({ task: "examples", max_tokens: 240, messages: [{ role: "user", content: `Give me 1 NEW example sentence for "${word}", NOT these:\n${currentSentences?.map(s => "- " + (s.en || s)).join("\n")}\nReply ONLY JSON object:\n{"en":"new sentence","sr":"prevod na srpski"}` }] })
       });
-      const data = await res.json();
-      const text = data.content?.find(b => b.type === "text")?.text || "";
-      const newSentence = JSON.parse(text.replace(/```json|```/g, "").trim());
+      const text = await readClaudeResponse(res);
+      const newSentence = parseClaudeJson(text);
       setter(prev => [...(prev || currentSentences), newSentence]);
       showToast("Primer dodat ✓");
-    } catch (e) { showToast("Greška, pokušaj ponovo", "#ef4444"); }
+    } catch (e) { showToast(e?.message || "Greška, pokušaj ponovo", "#ef4444"); }
     setRegenLoading(false);
   };
 
@@ -858,15 +930,14 @@ export default function VocabTracker() {
     try {
       const res = await fetch("/api/claude", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model: "claude-sonnet-4-5", max_tokens: 500, messages: [{ role: "user", content: `You are a dictionary for a Serbian B1 English learner. User typed: "${word.trim()}". Detect if English or Serbian. RULE: wordEn MUST always be the English word/phrase, wordSr MUST always be the Serbian word/phrase. If user typed Serbian, translate to English for wordEn. If user typed English, translate to Serbian for wordSr. Include 3-10 English synonyms (only real synonyms, as many as truly exist). 3 natural example sentences in English with Serbian translations, varied contexts. Reply ONLY valid JSON, no markdown:\n{"wordEn":"ENGLISH word","wordSr":"SRPSKA rec","partOfSpeech":"type","ipa":"/IPA pronunciation/","synonyms":["syn1","syn2"],"sentences":[{"en":"s1","sr":"p1"},{"en":"s2","sr":"p2"},{"en":"s3","sr":"p3"}]}` }] })
+        body: JSON.stringify({ task: "dictionary", max_tokens: 1600, messages: [{ role: "user", content: dictionaryPrompt(word.trim()) }] })
       });
-      const data = await res.json();
-      const text = data.content?.find(b => b.type === "text")?.text || "";
-      const ai = JSON.parse(text.replace(/```json|```/g, "").trim());
+      const text = await readClaudeResponse(res);
+      const ai = parseClaudeJson(text);
       const row = await db.insert({ word: ai.wordEn || word.trim(), wordSr: ai.wordSr, translation: ai.wordSr, ipa: ai.ipa || "", partOfSpeech: ai.partOfSpeech, synonyms: ai.synonyms || [], sentences: ai.sentences, notes: "", imageUrl: null }, token);
       if (row) setWords(prev => [normalize(row), ...prev]);
       showToast(`"${ai.wordEn}" dodato u rečnik ✓`);
-    } catch (e) { showToast("Greška, pokušaj ponovo", "#ef4444"); }
+    } catch (e) { showToast(e?.message || "Greška, pokušaj ponovo", "#ef4444"); }
     setQuickAdding(false);
   };
 
@@ -990,12 +1061,11 @@ export default function VocabTracker() {
       const wordList = sel.map(w => w.word).join(", ");
       const res = await fetch("/api/claude", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model: "claude-sonnet-4-5", max_tokens: 400, messages: [{ role: "user", content: `Write 3 natural English sentences that ALL use these words together: ${wordList}\nEach sentence must contain ALL the listed words. B1-B2 level.\nReply ONLY JSON array:\n[{"en":"sentence 1","sr":"srpski prevod"},{"en":"sentence 2","sr":"srpski prevod"},{"en":"sentence 3","sr":"srpski prevod"}]` }] })
+        body: JSON.stringify({ task: "combine", max_tokens: 500, messages: [{ role: "user", content: `Write 3 natural English sentences that ALL use these words together: ${wordList}\nEach sentence must contain ALL the listed words. B1-B2 level.\nReply ONLY JSON array:\n[{"en":"sentence 1","sr":"srpski prevod"},{"en":"sentence 2","sr":"srpski prevod"},{"en":"sentence 3","sr":"srpski prevod"}]` }] })
       });
-      const data = await res.json();
-      const text = data.content?.find(b => b.type === "text")?.text || "";
-      setCombineResult({ words: sel.map(w => w.word), sentences: JSON.parse(text.replace(/```json|```/g, "").trim()) });
-    } catch (e) { showToast("Greška, pokušaj ponovo", "#ef4444"); }
+      const text = await readClaudeResponse(res);
+      setCombineResult({ words: sel.map(w => w.word), sentences: parseClaudeJson(text) });
+    } catch (e) { showToast(e?.message || "Greška, pokušaj ponovo", "#ef4444"); }
     setCombineLoading(false);
   };
 
@@ -1039,18 +1109,13 @@ export default function VocabTracker() {
   };
 
   // v8 uses the existing /api/claude proxy. It does not expose any new API key.
-  const requestAiLearning = async (prompt, maxTokens = 850) => {
+  const requestAiLearning = async (prompt, maxTokens = 850, task = "story") => {
     const response = await fetch("/api/claude", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model: "claude-sonnet-4-5", max_tokens: maxTokens,
+      body: JSON.stringify({ task, max_tokens: maxTokens,
         messages: [{ role: "user", content: prompt }] })
     });
-    if (!response.ok) throw new Error(`AI servis nije dostupan (${response.status}).`);
-    const data = await response.json();
-    if (data.error) throw new Error(data.error.message || "AI servis je prijavio grešku.");
-    const content = data.content?.filter(part => part.type === "text").map(part => part.text).join("\n") || "";
-    if (!content.trim()) throw new Error("AI servis nije vratio odgovor.");
-    return content.trim();
+    return readClaudeResponse(response);
   };
   const parseAiLearningJson = text => {
     const cleaned = text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
@@ -1085,14 +1150,20 @@ export default function VocabTracker() {
     setAiLabBusy(true);
     try {
       if (mode === "story") {
-        const text = await requestAiLearning(`Create an original short, coherent B1-B2 English story (120-180 words) naturally using these vocabulary entries: ${aiLabVocabulary}. Include the given English words naturally; do not force all if unnatural. Provide a full natural Serbian translation. Reply ONLY JSON: {"title":"English title","paragraphs":["English paragraph 1","English paragraph 2","English paragraph 3"],"serbian":"Complete Serbian translation","usedWords":["English word"]}. No markdown.`, 1100);
+        const text = await requestAiLearning(`Create an original short, coherent B1-B2 English story (120-180 words) naturally using these vocabulary entries: ${aiLabVocabulary}. Include the given English words naturally; do not force all if unnatural. Provide a full natural Serbian translation of both the title and story. Reply ONLY JSON: {"title":"English title","titleSr":"Natural Serbian translation of title","paragraphs":["English paragraph 1","English paragraph 2","English paragraph 3"],"serbian":"Complete Serbian translation","usedWords":["English word"]}. No markdown.`, 2600, "story");
         const data = parseAiLearningJson(text);
         if (!Array.isArray(data.paragraphs) || !data.paragraphs.length ||
             !data.paragraphs.every(p => typeof p === "string" && p.trim()) ||
-            typeof data.serbian !== "string") throw new Error("Priča nije pravilno generisana.");
-        setAiLabStory(data);
+            typeof data.serbian !== "string" || !data.serbian.trim() ||
+            typeof data.titleSr !== "string" || !data.titleSr.trim()) throw new Error("Priča nije pravilno generisana.");
+        setAiLabStory({
+          ...data,
+          id: crypto.randomUUID(),
+          selectionWords: aiLabChosenWords.map(w => w.word),
+          category: aiLabSelectedTag === "all" ? "Sve reči" : aiLabSelectedTag
+        });
       } else if (mode === "cloze") {
-        const text = await requestAiLearning(`Create exactly 5 B1-B2 English cloze exercises using these words/phrases: ${aiLabVocabulary}. Each exercise must have a complete grammatical English sentence containing one target word once. Return ONLY JSON {"exercises":[{"sentence":"Sentence with _____ replacing the missing target word or phrase","answer":"exact English missing word/phrase","translation":"Serbian translation of full sentence","hint":"short Serbian hint"}]}. All five should be meaningful and different. No markdown.`, 1000);
+        const text = await requestAiLearning(`Create exactly 5 B1-B2 English cloze exercises using these words/phrases: ${aiLabVocabulary}. Each exercise must have a complete grammatical English sentence containing one target word once. Return ONLY JSON {"exercises":[{"sentence":"Sentence with _____ replacing the missing target word or phrase","answer":"exact English missing word/phrase","translation":"Serbian translation of full sentence","hint":"short Serbian hint"}]}. All five should be meaningful and different. No markdown.`, 1800, "cloze");
         const data = parseAiLearningJson(text);
         const exerciseList = (Array.isArray(data.exercises) ? data.exercises : [])
           .filter(x => x && typeof x.sentence === "string" && x.sentence.includes("_____") &&
@@ -1112,7 +1183,7 @@ export default function VocabTracker() {
     setAiLabChat(history); setAiLabChatInput(""); setAiLabError(""); setAiLabBusy(true);
     try {
       const context = history.slice(-8).map(m => `${m.role === "user" ? "Learner" : "Tutor"}: ${m.content}`).join("\n");
-      const text = await requestAiLearning(`You are a supportive English B1-B2 conversation tutor. Chat with the learner in natural English, asking one brief follow-up question per turn. Encourage using these target words: ${aiLabVocabulary}. Gently correct an English error in one short sentence when relevant. Do not pretend to be the learner. Keep each response under 75 words. Conversation:\n${context}\nTutor:`, 200);
+      const text = await requestAiLearning(`You are a supportive English B1-B2 conversation tutor. Chat with the learner in natural English, asking one brief follow-up question per turn. Encourage using these target words: ${aiLabVocabulary}. Gently correct an English error in one short sentence when relevant. Do not pretend to be the learner. Keep each response under 75 words. Conversation:\n${context}\nTutor:`, 200, "chat");
       setAiLabChat(prev => [...prev, { role: "assistant", content: text.replace(/^Tutor:\s*/i, "") }]);
     } catch (error) { setAiLabError(error.message || "AI razgovor nije dostupan."); }
     finally { setAiLabBusy(false); }
@@ -1544,16 +1615,52 @@ export default function VocabTracker() {
             <button className="v8-primary" onClick={() => startAiLearning(aiLabMode)} disabled={aiLabBusy || !aiLabPool.length}>
               {aiLabBusy ? "⟳ Generišem..." : aiLabMode === "story" ? "Generiši priču" : aiLabMode === "cloze" ? "Generiši zadatke" : aiLabMode === "listen" ? "Nova reč za diktat" : "Započni novi razgovor"}
             </button>
+            {aiLabMode === "story" && <button type="button" className="v8-secondary"
+              style={{marginLeft:"auto"}}
+              title="Sačuvane priče iz ovog browsera. Otvaranje ne troši AI tokene."
+              aria-expanded={storyLibraryOpen}
+              onClick={()=>setStoryLibraryOpen(v=>!v)}>
+              📚 Moje priče ({savedAiStories.length}) {storyLibraryOpen ? "▴" : "▾"}
+            </button>}
           </div>
           {aiLabError && <div className="v8-error" role="alert">{aiLabError}</div>}
+          {aiLabMode === "story" && storyLibraryOpen && <section className="v8-card" style={{marginBottom:16}}>
+            <div className="v8-eyebrow">BIBLIOTEKA AI PRIČA</div>
+            <input type="search" value={storyLibraryQuery} onChange={e=>setStoryLibraryQuery(e.target.value)}
+              placeholder="Pretraži naslove, tekst ili reči..." aria-label="Pretraga sačuvanih priča"
+              style={{width:"100%",boxSizing:"border-box",padding:"11px 12px",margin:"12px 0",background:"var(--v-input)",color:"var(--v-text)",border:"1px solid var(--v-border)",borderRadius:9}} />
+            {storyLibraryError && <div className="v8-error">{storyLibraryError}</div>}
+            {!savedAiStories.length ? <p style={{color:"var(--v-muted)"}}>Još nema sačuvanih priča. Generiši priču, pa klikni „Sačuvaj priču“.</p> :
+              !searchSavedStories(savedAiStories, storyLibraryQuery).length ? <p style={{color:"var(--v-muted)"}}>Nema priča za ovu pretragu.</p> :
+              searchSavedStories(savedAiStories, storyLibraryQuery).map(story=><div key={story.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,padding:"12px 0",borderBottom:"1px solid var(--v-border)",flexWrap:"wrap"}}>
+                <div style={{flex:"1 1 220px",minWidth:0}}>
+                  <strong>{story.title}</strong>
+                  {story.titleSr && <div style={{fontSize:13,color:"var(--v-muted)",marginTop:3}}>{story.titleSr}</div>}
+                  <div style={{fontSize:11,color:"var(--v-muted)",marginTop:5}}>
+                    {story.savedAt ? new Date(story.savedAt).toLocaleDateString("sr-RS") : ""}
+                    {story.selectionWords?.length ? " · " + story.selectionWords.join(", ") : ""}
+                  </div>
+                </div>
+                <div style={{display:"flex",gap:8}}>
+                  <button type="button" className="v8-secondary" onClick={()=>openSavedAiStory(story)}>Otvori</button>
+                  <button type="button" className="v8-secondary" onClick={()=>removeSavedAiStory(story.id)} title="Obriši sačuvanu priču">Obriši</button>
+                </div>
+              </div>)}
+          </section>}
           <div className="v8-focus">Reči za vežbu: {aiLabChosenWords.length ? aiLabChosenWords.map(w=>w.word).join(" · ") : "Nema reči za izabranu kategoriju"}</div>
           {aiLabMode === "story" && (
             <section className="v8-card">
               {aiLabStory ? <>
                 <div className="v8-eyebrow">ORIGINALNA AI PRIČA</div><h3>{aiLabStory.title || "Your story"}</h3>
                 {(aiLabStory.paragraphs || []).map((paragraph,i)=><p key={i} className="v8-story"><ClickableSentence text={paragraph} /></p>)}
-                <button className="v8-secondary" onClick={()=>setAiLabShowTranslation(x=>!x)}>{aiLabShowTranslation?"Sakrij prevod":"Prikaži prevod na srpski"}</button>
-                {aiLabShowTranslation && <div className="v8-translation">{aiLabStory.serbian || "Prevod nije dostupan."}</div>}
+                <div style={{display:"flex",gap:10,alignItems:"center",flexWrap:"wrap",marginBottom:12}}>
+                  <button className="v8-secondary" onClick={()=>setAiLabShowTranslation(x=>!x)}>{aiLabShowTranslation?"Sakrij prevod":"Prikaži prevod na srpski"}</button>
+                  <button className="v8-primary" type="button" disabled={savedAiStories.some(story=>story.id===aiLabStory.id)}
+                    onClick={saveCurrentAiStory}>
+                    {savedAiStories.some(story=>story.id===aiLabStory.id) ? "✓ Sačuvano" : "💾 Sačuvaj priču"}
+                  </button>
+                </div>
+                {aiLabShowTranslation && <div className="v8-translation"><div style={{fontWeight:700,fontSize:18,marginBottom:14}}>{aiLabStory.titleSr || "Prevod naslova nije dostupan."}</div>{aiLabStory.serbian || "Prevod nije dostupan."}</div>}
                 <div className="v8-tip">Možeš da označiš nepoznatu reč u priči i dodaš je u rečnik koristeći postojeći meni.</div>
               </> : <div className="v8-empty">Klikni „Generiši priču“ da dobiješ kratak engleski tekst sa rečima iz svog rečnika.</div>}
             </section>
