@@ -1864,6 +1864,58 @@ export default function VocabTracker() {
             </div>
             <p style={{fontSize:12,color:"var(--v-muted)",marginBottom:0}}>Tag se može obrisati samo ako nije dodeljen nijednoj reči, radi zaštite postojećih oznaka. Već korišćeni tag možeš ukloniti u detaljima pojedinačne reči.</p>
           </section>
+
+          <section className="v93-settings-card" style={{marginTop:20}}>
+            <div style={{display:"flex",alignItems:"baseline",justifyContent:"space-between",gap:12,flexWrap:"wrap"}}>
+              <h3 style={{margin:0,fontSize:20}}>🤖 AI modeli i potrošnja</h3>
+              <span style={{fontSize:12,color:"var(--v-muted)"}}>Podešavanja za tvoj nalog u ovom browseru</span>
+            </div>
+            <p style={{fontSize:13,color:"var(--v-muted)",lineHeight:1.6,marginTop:12}}>
+              Izaberi Claude model posebno za svaku AI funkciju. Promena važi za sledeći zahtev, bez menjanja koda. Haiku je najjeftiniji; Sonnet je dobar izbor za razgovor. Opus je značajno skuplji.
+            </p>
+            <div style={{display:"grid",gap:10,margin:"16px 0 22px"}}>
+              {AI_CATEGORIES.map(category=><div key={category.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,flexWrap:"wrap",padding:"11px 13px",background:"var(--v-elevated)",border:"1px solid var(--v-border)",borderRadius:10}}>
+                <label htmlFor={"model-"+category.id} style={{fontSize:13,color:"var(--v-text)",flex:"1 1 220px",fontWeight:600}}>{category.label}</label>
+                <select id={"model-"+category.id} aria-label={"Model za "+category.label} value={aiSelectedModels[category.id]||category.defaultModel}
+                  onChange={e=>changeAiModel(category.id,e.target.value)}
+                  style={{background:"var(--v-input)",color:"var(--v-text)",border:"1px solid var(--v-border)",padding:"9px 12px",borderRadius:8,minWidth:185,fontSize:12}}>
+                  {AI_MODEL_OPTIONS.map(model=><option key={model.id} value={model.id}>{model.label}</option>)}
+                </select>
+              </div>)}
+            </div>
+            <h4 style={{fontSize:16,margin:"4px 0 12px"}}>Potrošnja tokena i procenjena cena</h4>
+            <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(175px,1fr))",gap:10}}>
+              {[
+                ["Ova sesija",aiSessionUsage],
+                ["Ukupno u ovom browseru",aiLifetimeUsage]
+              ].map(([name,usage])=><div key={name} style={{padding:15,border:"1px solid var(--v-border)",borderRadius:12,background:"var(--v-elevated)"}}>
+                <div style={{fontSize:12,color:"var(--v-muted)",marginBottom:8}}>{name}</div>
+                <div style={{fontSize:24,color:"var(--v-text)",fontWeight:700,fontVariantNumeric:"tabular-nums"}}>{(usage.input+usage.output).toLocaleString("sr-RS")}</div>
+                <div style={{fontSize:11,color:"var(--v-muted)",marginTop:5}}>Ulaz: {usage.input.toLocaleString("sr-RS")} · izlaz: {usage.output.toLocaleString("sr-RS")}</div>
+                <div style={{fontSize:12,color:"var(--v-accent)",fontWeight:700,marginTop:8}}>{aiMoney(usage.cost)} USD · {usage.calls} poziva</div>
+              </div>)}
+            </div>
+            <p style={{fontSize:12,color:"var(--v-muted)",lineHeight:1.55}}>
+              Brojimo stvarne input/output tokene koje Claude vrati za AI pozive od uvođenja ove funkcije. Cena je procena prema standardnom cenovniku, bez eventualnih cache tarifa, popusta i poreza. Ovo nije celokupna istorija Anthropic naloga. Sesija se resetuje osvežavanjem stranice; zbir ostaje u ovom browseru.
+            </p>
+            <div style={{borderTop:"1px solid var(--v-border)",paddingTop:17,marginTop:12}}>
+              <h4 style={{margin:"0 0 8px",fontSize:16}}>Preostali AI budžet (USD)</h4>
+              <div style={{fontSize:27,fontWeight:750,color:"var(--v-text)",marginBottom:6}}>{aiRemainingBudget===null?"Nije podešeno":aiMoney(aiRemainingBudget)}</div>
+              <p style={{fontSize:12,color:"var(--v-muted)",lineHeight:1.6,margin:"0 0 12px"}}>
+                Ovo je <strong>lokalna procena</strong>, a ne stvarni Anthropic kredit. Upiši iznos koji vidiš na Claude Console → Billing. Od te vrednosti oduzimamo procenu budućih AI poziva napravljenih u ovom browseru.
+              </p>
+              <div style={{display:"flex",flexWrap:"wrap",gap:8,alignItems:"center"}}>
+                <input aria-label="Preostali budžet u dolarima" type="number" min="0" max="1000000" step="0.01"
+                  value={aiBudgetInput} onChange={e=>setAiBudgetInput(e.target.value)} placeholder="npr. 5.00"
+                  style={{background:"var(--v-input)",color:"var(--v-text)",border:"1px solid var(--v-border)",padding:"10px 12px",borderRadius:9,width:150}}/>
+                <button type="button" onClick={setAiBalance} disabled={!aiBudgetInput.trim()}
+                  style={{background:"var(--v-action)",color:"#fff",border:"none",borderRadius:9,padding:"11px 15px",fontWeight:700,cursor:"pointer"}}>Postavi budžet</button>
+                <a href="https://platform.claude.com/settings/billing" target="_blank" rel="noopener noreferrer"
+                  style={{color:"var(--v-accent)",fontSize:12}}>Otvori Anthropic Billing ↗</a>
+              </div>
+            </div>
+            {aiSettingsNotice&&<p role="status" style={{fontSize:12,color:"var(--v-accent)",marginBottom:0}}>{aiSettingsNotice}</p>}
+          </section>
         </main>
       )}
 
