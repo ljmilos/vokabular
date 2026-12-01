@@ -7,6 +7,24 @@ export default async function handler(req, res) {
   const key = process.env.ANTHROPIC_API_KEY || process.env.VITE_ANTHROPIC_KEY;
   if (!key) return res.status(503).json({ error: { message: "AI API key is not configured." } });
 
+  // Never expose the paid Anthropic API to unauthenticated public callers.
+  const auth = req.headers.authorization || "";
+  const accessToken = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+  if (!accessToken) return res.status(401).json({ error: { message: "Prijavi se pre korišćenja AI funkcija." } });
+  if (!process.env.SUPABASE_URL || !process.env.SUPABASE_KEY) {
+    return res.status(503).json({ error: { message: "Auth configuration is not available." } });
+  }
+  try {
+    const authResponse = await fetch(process.env.SUPABASE_URL.replace(/\\/$/,"") + "/auth/v1/user", {
+      headers: { apikey: process.env.SUPABASE_KEY, Authorization: "Bearer " + accessToken }
+    });
+    if (!authResponse.ok) return res.status(401).json({ error: { message: "Sesija je istekla. Prijavi se ponovo." } });
+    const authUser = await authResponse.json().catch(()=>null);
+    if (!authUser?.id) return res.status(401).json({ error: { message: "Sesija nije potvrđena." } });
+  } catch {
+    return res.status(503).json({ error: { message: "Autentifikacija trenutno nije dostupna." } });
+  }
+
   try {
     const body = typeof req.body === "string" ? JSON.parse(req.body) : req.body;
     const task = typeof body?.task === "string" ? body.task : "";
