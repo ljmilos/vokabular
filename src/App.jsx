@@ -1,5 +1,23 @@
 import { useState, useEffect, useRef, useMemo } from "react";
 
+// Surface provider and Preview configuration errors instead of hiding them.
+async function readClaudeResponse(response) {
+  const data = await response.json().catch(() => null);
+  if (!response.ok || data?.error) {
+    const detail = data?.error?.message || data?.message || "Nepoznata greška AI servisa.";
+    throw new Error(`AI (${response.status}): ${detail}`);
+  }
+  const content = data?.content?.filter(part => part.type === "text").map(part => part.text).join("\n") || "";
+  if (!content.trim()) throw new Error("AI servis je vratio prazan odgovor.");
+  if (data.stop_reason === "max_tokens") throw new Error("AI odgovor je odsečen (max_tokens). Pokušaj ponovo.");
+  return content.trim();
+}
+
+function parseClaudeJson(text) {
+  const cleaned = text.replace(/^\`\`\`(?:json)?\s*/i, "").replace(/\s*\`\`\`$/, "").trim();
+  return JSON.parse(cleaned);
+}
+
 // Shared concise prompt for standard and quick-add dictionary lookups.
 function dictionaryPrompt(term) {
   return `Serbian B1 English dictionary. Input: "${term}". Detect source language.
@@ -717,10 +735,9 @@ export default function VocabTracker() {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ task: "dictionary", max_tokens: 700, messages: [{ role: "user", content: dictionaryPrompt(word.trim()) }] })
       });
-      const data = await res.json();
-      const text = data.content?.find(b => b.type === "text")?.text || "";
-      setAiData(JSON.parse(text.replace(/```json|```/g, "").trim()));
-    } catch (e) { setAiError("Greška pri učitavanju. Pokušaj ponovo."); }
+      const text = await readClaudeResponse(res);
+      setAiData(parseClaudeJson(text));
+    } catch (e) { setAiError(e?.message || "Greška pri učitavanju. Pokušaj ponovo."); }
     setAiLoading(false);
   };
 
@@ -732,12 +749,11 @@ export default function VocabTracker() {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ task: "examples", max_tokens: 240, messages: [{ role: "user", content: `Give me 1 NEW example sentence for "${word}", NOT these:\n${currentSentences?.map(s => "- " + (s.en || s)).join("\n")}\nReply ONLY JSON object:\n{"en":"new sentence","sr":"prevod na srpski"}` }] })
       });
-      const data = await res.json();
-      const text = data.content?.find(b => b.type === "text")?.text || "";
-      const newSentence = JSON.parse(text.replace(/```json|```/g, "").trim());
+      const text = await readClaudeResponse(res);
+      const newSentence = parseClaudeJson(text);
       setter(prev => [...(prev || currentSentences), newSentence]);
       showToast("Primer dodat ✓");
-    } catch (e) { showToast("Greška, pokušaj ponovo", "#ef4444"); }
+    } catch (e) { showToast(e?.message || "Greška, pokušaj ponovo", "#ef4444"); }
     setRegenLoading(false);
   };
 
@@ -867,13 +883,12 @@ export default function VocabTracker() {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ task: "dictionary", max_tokens: 700, messages: [{ role: "user", content: dictionaryPrompt(word.trim()) }] })
       });
-      const data = await res.json();
-      const text = data.content?.find(b => b.type === "text")?.text || "";
-      const ai = JSON.parse(text.replace(/```json|```/g, "").trim());
+      const text = await readClaudeResponse(res);
+      const ai = parseClaudeJson(text);
       const row = await db.insert({ word: ai.wordEn || word.trim(), wordSr: ai.wordSr, translation: ai.wordSr, ipa: ai.ipa || "", partOfSpeech: ai.partOfSpeech, synonyms: ai.synonyms || [], sentences: ai.sentences, notes: "", imageUrl: null }, token);
       if (row) setWords(prev => [normalize(row), ...prev]);
       showToast(`"${ai.wordEn}" dodato u rečnik ✓`);
-    } catch (e) { showToast("Greška, pokušaj ponovo", "#ef4444"); }
+    } catch (e) { showToast(e?.message || "Greška, pokušaj ponovo", "#ef4444"); }
     setQuickAdding(false);
   };
 
@@ -999,10 +1014,9 @@ export default function VocabTracker() {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ task: "combine", max_tokens: 500, messages: [{ role: "user", content: `Write 3 natural English sentences that ALL use these words together: ${wordList}\nEach sentence must contain ALL the listed words. B1-B2 level.\nReply ONLY JSON array:\n[{"en":"sentence 1","sr":"srpski prevod"},{"en":"sentence 2","sr":"srpski prevod"},{"en":"sentence 3","sr":"srpski prevod"}]` }] })
       });
-      const data = await res.json();
-      const text = data.content?.find(b => b.type === "text")?.text || "";
-      setCombineResult({ words: sel.map(w => w.word), sentences: JSON.parse(text.replace(/```json|```/g, "").trim()) });
-    } catch (e) { showToast("Greška, pokušaj ponovo", "#ef4444"); }
+      const text = await readClaudeResponse(res);
+      setCombineResult({ words: sel.map(w => w.word), sentences: parseClaudeJson(text) });
+    } catch (e) { showToast(e?.message || "Greška, pokušaj ponovo", "#ef4444"); }
     setCombineLoading(false);
   };
 
@@ -1052,12 +1066,7 @@ export default function VocabTracker() {
       body: JSON.stringify({ task, max_tokens: maxTokens,
         messages: [{ role: "user", content: prompt }] })
     });
-    if (!response.ok) throw new Error(`AI servis nije dostupan (${response.status}).`);
-    const data = await response.json();
-    if (data.error) throw new Error(data.error.message || "AI servis je prijavio grešku.");
-    const content = data.content?.filter(part => part.type === "text").map(part => part.text).join("\n") || "";
-    if (!content.trim()) throw new Error("AI servis nije vratio odgovor.");
-    return content.trim();
+    return readClaudeResponse(response);
   };
   const parseAiLearningJson = text => {
     const cleaned = text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
