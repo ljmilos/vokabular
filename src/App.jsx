@@ -611,15 +611,26 @@ export default function VocabTracker() {
     setWords([]);
     setAiLoginSession(null);
   };
-  const reloadAiCloudEvents = async (userId,accessToken) => {
-    if (!userId || !accessToken) return;
-    try {
-      const response=await fetch(`${SUPABASE_URL}/rest/v1/vocab_ai_usage_events?select=id,user_id,session_id,task,model,input_tokens,output_tokens,estimated_cost_usd,created_at&order=created_at.desc&limit=10000`,{
+  // Page through the entire account log: Supabase often caps each response
+  // to 1,000 rows, regardless of a larger requested limit.
+  const fetchAiUsagePages=async(accessToken)=>{
+    const rows=[];
+    for(let offset=0;offset<100000;offset+=1000){
+      const response=await fetch(`${SUPABASE_URL}/rest/v1/vocab_ai_usage_events?select=id,user_id,session_id,task,model,input_tokens,output_tokens,estimated_cost_usd,created_at&order=created_at.desc&limit=1000&offset=${offset}`,{
         headers:{apikey:SUPABASE_KEY,Authorization:"Bearer "+accessToken}
       });
       if(!response.ok)throw new Error(response.status===404?"SQL migracija još nije primenjena.":"Evidencija nije dostupna (HTTP "+response.status+").");
-      let rows=await response.json();
-      if(!Array.isArray(rows))rows=[];
+      const page=await response.json();
+      if(!Array.isArray(page))throw new Error("Supabase je vratio neispravnu evidenciju.");
+      rows.push(...page);
+      if(page.length<1000)break;
+    }
+    return rows;
+  };
+  const reloadAiCloudEvents = async (userId,accessToken) => {
+    if (!userId || !accessToken) return;
+    try {
+      let rows=await fetchAiUsagePages(accessToken);
       // Sync local events from calls made before the SQL table was available.
       // IDs make these inserts idempotent; already-saved cloud entries are skipped.
       const cloudIds=new Set(rows.map(row=>row.id));
@@ -639,10 +650,7 @@ export default function VocabTracker() {
           body:JSON.stringify(payload)
         });
         if(sync.ok){
-          const updated=await fetch(`${SUPABASE_URL}/rest/v1/vocab_ai_usage_events?select=id,user_id,session_id,task,model,input_tokens,output_tokens,estimated_cost_usd,created_at&order=created_at.desc&limit=10000`,{
-            headers:{apikey:SUPABASE_KEY,Authorization:"Bearer "+accessToken}
-          });
-          if(updated.ok)rows=await updated.json();
+          rows=await fetchAiUsagePages(accessToken);
         }
       }
       setAiCloudEvents(rows);
