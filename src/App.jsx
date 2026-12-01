@@ -2035,42 +2035,48 @@ export default function VocabTracker() {
             </div>
           )}
 
-          {/* LIST VIEW */}
+          {/* LIST VIEW — compact, responsive two-column dictionary */}
           {layoutView === "list" && (
             filteredWords.length === 0 ? (
-              <div style={{ textAlign: "center", color: "var(--v-muted)", padding: 60 }}><div style={{ fontSize: 40, marginBottom: 16 }}>📖</div><div>Nema reči. Klikni + DODAJ!</div></div>
+              <div style={{textAlign:"center",color:"var(--v-muted)",padding:60}}><div style={{fontSize:40,marginBottom:16}}>📖</div><div>Nema reči. Klikni + DODAJ!</div></div>
             ) : (
-              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                {filteredWords.map(w => (
-                  <div key={w.id} onClick={() => { if (combineMode) { setSelectedIds(prev => prev.includes(w.id) ? prev.filter(id => id !== w.id) : [...prev, w.id]); } else { setSelected(w); setView("detail"); fetchImage(w.word, w.imageUrl, w.id); } }}
-                    style={{ background: combineMode && selectedIds.includes(w.id) ? "var(--v-selectedBg)" : "var(--v-card)", border: "1px solid var(--v-border)", borderLeft: "4px solid " + (combineMode && selectedIds.includes(w.id) ? "var(--v-accent)" : w.status === "known" ? "#22c55e" : w.status === "learning" ? "#e11d48" : "#3b82f6"), borderRadius: 12, padding: "12px 16px", cursor: "pointer", display: "flex", flexDirection: isMobile ? "column" : "row", alignItems: isMobile ? "stretch" : "center", gap: 10, boxShadow: combineMode && selectedIds.includes(w.id) ? "0 0 16px rgba(129,140,248,0.4)" : "none", transition: "all 0.15s" }}
-                    onMouseEnter={e => { if (!combineMode) e.currentTarget.style.opacity = "0.9"; }} onMouseLeave={e => { if (!combineMode) e.currentTarget.style.opacity = "1"; }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 0, flex: 1, minWidth: 0 }}>
-                      {combineMode && <div style={{ width: 20, height: 20, borderRadius: 4, border: "2px solid " + (selectedIds.includes(w.id) ? "#818cf8" : "rgba(255,255,255,0.3)"), background: selectedIds.includes(w.id) ? "var(--v-accent)" : "transparent", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, fontSize: 12, color: "#fff" }}>{selectedIds.includes(w.id) ? "✓" : ""}</div>}
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <div style={{ display: "flex", alignItems: "baseline", gap: 6, flexWrap: "wrap", marginBottom: 2 }}>
-                          <div style={{ fontSize: 17, fontStyle: "italic", fontWeight: 700, color: "var(--v-text)" }}>{w.word}</div>
-                          {w.ipa && <div style={{ fontSize: 10, color: "var(--v-muted)", fontFamily: "monospace" }}>{w.ipa}</div>}
-                        </div>
-                        {w.translation && <div style={{ fontSize: 12, color: "var(--v-muted)" }}>{w.translation}</div>}
+              <div style={{display:"grid",gridTemplateColumns:isMobile?"minmax(0,1fr)":"repeat(2,minmax(0,1fr))",gap:10,alignItems:"stretch"}}>
+                {filteredWords.map(w=>{
+                  const chosen=combineMode&&selectedIds.includes(w.id);
+                  const statusColor=w.status==="known"?"#22a36a":w.status==="learning"?"#e05a77":"#4b98ee";
+                  const tags=wordTags[String(w.id)]||[];
+                  const openWord=()=>{
+                    if(combineMode) setSelectedIds(prev=>prev.includes(w.id)?prev.filter(id=>id!==w.id):[...prev,w.id]);
+                    else {setSelected(w);setView("detail");fetchImage(w.word,w.imageUrl,w.id);}
+                  };
+                  return <div key={w.id} onClick={openWord}
+                    role="button" tabIndex={0} onKeyDown={e=>{if(e.target===e.currentTarget&&(e.key==="Enter"||e.key===" ")){e.preventDefault();openWord();}}}
+                    aria-label={combineMode?"Označi reč "+w.word:"Otvori reč "+w.word}
+                    style={{background:chosen?"var(--v-selectedBg)":"var(--v-card)",border:"1px solid var(--v-border)",borderLeft:"4px solid "+(chosen?"var(--v-accent)":statusColor),borderRadius:12,padding:"12px 14px",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"space-between",gap:12,minWidth:0,minHeight:66,boxSizing:"border-box",boxShadow:chosen?"0 0 0 1px var(--v-accent)":"0 2px 8px rgba(0,0,0,.035)"}}>
+                    {combineMode && <span aria-hidden="true" style={{width:20,height:20,borderRadius:5,border:"2px solid var(--v-accent)",background:chosen?"var(--v-accent)":"transparent",display:"grid",placeItems:"center",flexShrink:0,color:"#fff",fontSize:12}}>{chosen?"✓":""}</span>}
+                    <div style={{minWidth:0,flex:"1 1 auto"}}>
+                      <div style={{display:"flex",alignItems:"baseline",gap:7,flexWrap:"wrap"}}>
+                        <strong style={{fontSize:17,fontFamily:"Georgia,serif",fontStyle:"italic",color:"var(--v-text)",overflowWrap:"anywhere"}}>{w.word}</strong>
+                        {w.ipa && <span style={{fontSize:10,color:"var(--v-muted)",fontFamily:"monospace"}}>{w.ipa}</span>}
                       </div>
+                      <div style={{fontSize:12,color:"var(--v-muted)",marginTop:4,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}} title={w.wordSr||w.translation||""}>{w.wordSr||w.translation||"—"}</div>
+                      {tags.length>0 && <div style={{display:"flex",gap:4,marginTop:6,flexWrap:"wrap"}}>
+                        {tags.slice(0,2).map(tag=><span key={tag} style={{fontSize:10,color:"var(--v-accentSoft)",background:"var(--v-elevated)",padding:"2px 7px",borderRadius:7}}>{tag}</span>)}
+                        {tags.length>2&&<span style={{fontSize:10,color:"var(--v-muted)"}}>+{tags.length-2}</span>}
+                      </div>}
                     </div>
-                    {!combineMode && (
-                      <div style={{ display: "flex", gap: 5, justifyContent: "flex-end", flexShrink: 0 }}>
-                        {[["★","new","#3b82f6","Novo"],["?","learning","#e11d48","Učim"],["✓","known","#22c55e","Znam"]].map(([label, s, color, tip]) => (
-                          <div key={s} style={{ position: "relative" }}>
-                            <button onClick={e => { e.stopPropagation(); updateStatus(w.id, s); }} style={{ background: w.status === s ? color : "transparent", border: "1px solid " + (w.status === s ? color : "rgba(255,255,255,0.2)"), color: w.status === s ? "#fff" : "rgba(255,255,255,0.25)", width: 24, height: 24, borderRadius: "50%", cursor: "pointer", fontSize: 11, fontWeight: 700, display: "flex", alignItems: "center", justifyContent: "center", transition: "all 0.15s" }} onMouseEnter={e => { const t = e.currentTarget.parentNode.querySelector(".tip"); if(t) t.style.opacity="1"; }} onMouseLeave={e => { const t = e.currentTarget.parentNode.querySelector(".tip"); if(t) t.style.opacity="0"; }}>{label}</button>
-                            <div className="tip" style={{ position: "absolute", bottom: 30, left: "50%", transform: "translateX(-50%)", background: "var(--v-panel)", border: "1px solid var(--v-border)", color: "var(--v-text)", padding: "3px 8px", borderRadius: 6, fontSize: 10, whiteSpace: "nowrap", pointerEvents: "none", opacity: 0, transition: "opacity 0.15s", fontFamily: "monospace", zIndex: 999 }}>{tip}</div>
-                          </div>
-                        ))}
-                        <div style={{ position: "relative" }}>
-                          <button onClick={e => { e.stopPropagation(); if (window.confirm(`Obrisati "${w.word}"?`)) deleteWord(w.id); }} style={{ background: "transparent", border: "1px solid rgba(255,255,255,0.2)", color: "var(--v-statusInactive)", width: 24, height: 24, borderRadius: "50%", cursor: "pointer", fontSize: 13, fontWeight: 700, display: "flex", alignItems: "center", justifyContent: "center", transition: "all 0.15s" }} onMouseEnter={e => { e.currentTarget.style.background = "rgba(255,255,255,0.15)"; e.currentTarget.style.color = "var(--v-text)"; e.currentTarget.style.borderColor = "rgba(255,255,255,0.5)"; const t = e.currentTarget.parentNode.querySelector(".tip"); if(t) t.style.opacity="1"; }} onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = "var(--v-statusInactive)"; e.currentTarget.style.borderColor = "rgba(255,255,255,0.2)"; const t = e.currentTarget.parentNode.querySelector(".tip"); if(t) t.style.opacity="0"; }}>✕</button>
-                          <div className="tip" style={{ position: "absolute", bottom: 30, left: "50%", transform: "translateX(-50%)", background: "var(--v-panel)", border: "1px solid var(--v-border)", color: "var(--v-text)", padding: "3px 8px", borderRadius: 6, fontSize: 10, whiteSpace: "nowrap", pointerEvents: "none", opacity: 0, transition: "opacity 0.15s", fontFamily: "monospace", zIndex: 999 }}>Briši</div>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                ))}
+                    {!combineMode && <div style={{display:"flex",alignItems:"center",gap:7,flexShrink:0}}>
+                      <select aria-label={"Status za "+w.word} title={"Promeni status za "+w.word} value={w.status}
+                        onClick={e=>e.stopPropagation()} onChange={e=>{e.stopPropagation();updateStatus(w.id,e.target.value);}}
+                        style={{background:"var(--v-elevated)",color:statusColor,border:"1px solid var(--v-border)",borderRadius:8,padding:"7px 5px",fontSize:11,fontWeight:700,cursor:"pointer",maxWidth:93}}>
+                        <option value="new">★ Novo</option><option value="learning">◔ Učim</option><option value="known">✓ Znam</option>
+                      </select>
+                      <button type="button" aria-label={"Obriši "+w.word} title="Obriši reč"
+                        onClick={e=>{e.stopPropagation();if(window.confirm('Obrisati "'+w.word+'"?'))deleteWord(w.id);}}
+                        style={{background:"transparent",border:"1px solid var(--v-border)",color:"var(--v-muted)",borderRadius:8,padding:"7px 9px",fontSize:15,cursor:"pointer",lineHeight:1}}>×</button>
+                    </div>}
+                  </div>;
+                })}
               </div>
             )
           )}
