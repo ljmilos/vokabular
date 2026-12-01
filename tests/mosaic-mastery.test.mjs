@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { learningNeedWeight } from "../src/mosaic-mastery.mjs";
+import { learningNeedWeight, learningProgressPercent } from "../src/mosaic-mastery.mjs";
 
 const word = {status: "new"};
 const attempt = (grades) => ({
@@ -29,4 +29,17 @@ test("failures keep words larger; new failure restores some priority", () => {
 test("manual learning and known statuses receive progressively lower priority before reviews", () => {
  assert.ok(learningNeedWeight({status:"new"}) > learningNeedWeight({status:"learning"}));
  assert.ok(learningNeedWeight({status:"learning"}) > learningNeedWeight({status:"known"}));
+});
+
+test("progress starts at zero even if word is manually marked known", () => {
+ assert.equal(learningProgressPercent({total:0,good:0}),0);
+ assert.equal(learningProgressPercent({total:0,good:0},{streak:5,interval_days:21}),0);
+});
+test("progress increases with positive evidence and stays below 100", () => {
+ const first=learningProgressPercent(attempt(["good"]),{streak:1,interval_days:1});
+ const repeated=learningProgressPercent(attempt(Array(6).fill("good")),{streak:6,interval_days:21});
+ assert.ok(first>0 && first<repeated);
+ assert.ok(repeated<=99);
+ const failures=learningProgressPercent(attempt(["again","hard","again","good","again","hard"]));
+ assert.ok(failures<repeated);
 });

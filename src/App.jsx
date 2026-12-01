@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useMemo } from "react";
-import { learningNeedWeight } from "./mosaic-mastery.mjs";
+import { learningNeedWeight, learningProgressPercent } from "./mosaic-mastery.mjs";
 import { loadSavedStories, saveStoryLocally, deleteStoryLocally, searchSavedStories } from "./story-library.mjs";
 
 // Surface provider and Preview configuration errors instead of hiding them.
@@ -879,6 +879,32 @@ export default function VocabTracker() {
     (w.translation || "").toLowerCase().includes(search.toLowerCase())
   );
   const filteredWords = searchedWords.filter(w => (filter === "all" || w.status === filter) && (tagFilter === "all" || (wordTags[String(w.id)]||[]).includes(tagFilter)));
+
+  // Read-only progress, derived from persisted Smart Learning and test results.
+  // Manual status changes and merely opening words do not raise the percentage.
+  const progressByWord = useMemo(() => {
+    const stats = {};
+    const get = id => (stats[String(id)] ||= {total:0,good:0,hard:0,events:[]});
+    for (const review of srsHistory) {
+      const info=get(review.word_id);
+      info.total++;
+      if (review.rating === "good") info.good++;
+      if (review.rating === "hard") info.hard++;
+      const time=new Date(review.reviewed_at).getTime();
+      if (Number.isFinite(time)) info.events.push({time,grade:review.rating});
+    }
+    for (const attempt of testHistory) {
+      const info=get(attempt.word_id);
+      info.total++;
+      if (attempt.correct) info.good++;
+      const time=new Date(attempt.answered_at).getTime();
+      if (Number.isFinite(time)) info.events.push({time,grade:attempt.correct?"good":"again"});
+    }
+    return Object.fromEntries(words.map(w => {
+      const id=String(w.id), info=stats[id] || {total:0,good:0,hard:0,events:[]};
+      return [id,{percent:learningProgressPercent(info,srsSchedules[id]),attempts:info.total}];
+    }));
+  },[words,srsHistory,testHistory,srsSchedules]);
 
   const todayStart = getLocalDayStart();
   const todaysReviews = srsHistory.filter(r => new Date(r.reviewed_at).getTime() >= todayStart);
@@ -2035,42 +2061,71 @@ export default function VocabTracker() {
             </div>
           )}
 
-          {/* LIST VIEW */}
+          {/* LIST VIEW — one word per row, with visible learning progress */}
           {layoutView === "list" && (
             filteredWords.length === 0 ? (
-              <div style={{ textAlign: "center", color: "var(--v-muted)", padding: 60 }}><div style={{ fontSize: 40, marginBottom: 16 }}>📖</div><div>Nema reči. Klikni + DODAJ!</div></div>
+              <div style={{textAlign:"center",color:"var(--v-muted)",padding:60}}><div style={{fontSize:40,marginBottom:16}}>📖</div><div>Nema reči. Klikni + DODAJ!</div></div>
             ) : (
-              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                {filteredWords.map(w => (
-                  <div key={w.id} onClick={() => { if (combineMode) { setSelectedIds(prev => prev.includes(w.id) ? prev.filter(id => id !== w.id) : [...prev, w.id]); } else { setSelected(w); setView("detail"); fetchImage(w.word, w.imageUrl, w.id); } }}
-                    style={{ background: combineMode && selectedIds.includes(w.id) ? "var(--v-selectedBg)" : "var(--v-card)", border: "1px solid var(--v-border)", borderLeft: "4px solid " + (combineMode && selectedIds.includes(w.id) ? "var(--v-accent)" : w.status === "known" ? "#22c55e" : w.status === "learning" ? "#e11d48" : "#3b82f6"), borderRadius: 12, padding: "12px 16px", cursor: "pointer", display: "flex", flexDirection: isMobile ? "column" : "row", alignItems: isMobile ? "stretch" : "center", gap: 10, boxShadow: combineMode && selectedIds.includes(w.id) ? "0 0 16px rgba(129,140,248,0.4)" : "none", transition: "all 0.15s" }}
-                    onMouseEnter={e => { if (!combineMode) e.currentTarget.style.opacity = "0.9"; }} onMouseLeave={e => { if (!combineMode) e.currentTarget.style.opacity = "1"; }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 0, flex: 1, minWidth: 0 }}>
-                      {combineMode && <div style={{ width: 20, height: 20, borderRadius: 4, border: "2px solid " + (selectedIds.includes(w.id) ? "#818cf8" : "rgba(255,255,255,0.3)"), background: selectedIds.includes(w.id) ? "var(--v-accent)" : "transparent", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, fontSize: 12, color: "#fff" }}>{selectedIds.includes(w.id) ? "✓" : ""}</div>}
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <div style={{ display: "flex", alignItems: "baseline", gap: 6, flexWrap: "wrap", marginBottom: 2 }}>
-                          <div style={{ fontSize: 17, fontStyle: "italic", fontWeight: 700, color: "var(--v-text)" }}>{w.word}</div>
-                          {w.ipa && <div style={{ fontSize: 10, color: "var(--v-muted)", fontFamily: "monospace" }}>{w.ipa}</div>}
+              <div style={{display:"flex",flexDirection:"column",gap:7}}>
+                {!isMobile && <div style={{display:"grid",gridTemplateColumns:"minmax(195px,26%) minmax(220px,1fr) minmax(115px,18%) minmax(125px,auto)",gap:15,alignItems:"center",padding:"1px 18px 3px",color:"var(--v-muted)",fontSize:10,letterSpacing:".8px",textTransform:"uppercase"}}>
+                  <span>Reč / izgovor</span><span>Prevod / tagovi</span><span>Napredak</span><span style={{textAlign:"right"}}>Status / akcije</span>
+                </div>}
+                {filteredWords.map(w=>{
+                  const chosen=combineMode&&selectedIds.includes(w.id);
+                  const statusColor=w.status==="known"?"#22a36a":w.status==="learning"?"#e05a77":"#4b98ee";
+                  const progress=progressByWord[String(w.id)] || {percent:0,attempts:0};
+                  const tags=wordTags[String(w.id)]||[];
+                  const openWord=()=>{
+                    if(combineMode) setSelectedIds(prev=>prev.includes(w.id)?prev.filter(id=>id!==w.id):[...prev,w.id]);
+                    else {setSelected(w);setView("detail");fetchImage(w.word,w.imageUrl,w.id);}
+                  };
+                  const progressBlock=<div title={progress.attempts?progress.attempts+" ocenjenih pokušaja (SRS i testovi)":"Još nema ocenjenih pokušaja"} style={{minWidth:0,width:isMobile?"100%":"auto"}}>
+                    <div style={{display:"flex",alignItems:"baseline",justifyContent:"space-between",gap:8,marginBottom:5}}>
+                      {isMobile&&<span style={{fontSize:11,color:"var(--v-muted)"}}>Napredak</span>}
+                      <strong style={{fontSize:13,color:"var(--v-text)",fontVariantNumeric:"tabular-nums"}}>{progress.percent}%</strong>
+                      {!isMobile&&<span style={{fontSize:10,color:"var(--v-muted)"}}>{progress.attempts} pokuš.</span>}
+                    </div>
+                    <div role="progressbar" aria-label={"Napredak za "+w.word} aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress.percent}
+                      style={{height:6,borderRadius:10,background:"var(--v-elevated)",overflow:"hidden"}}>
+                      <div style={{width:progress.percent+"%",height:"100%",borderRadius:10,background:progress.percent>=70?"#22a36a":progress.percent>=30?"var(--v-accent)":"#4b98ee",transition:"width .2s"}} />
+                    </div>
+                  </div>;
+                  return <div key={w.id} onClick={openWord}
+                    role="button" tabIndex={0} onKeyDown={e=>{if(e.target===e.currentTarget&&(e.key==="Enter"||e.key===" ")){e.preventDefault();openWord();}}}
+                    aria-label={combineMode?"Označi reč "+w.word:"Otvori reč "+w.word}
+                    style={{background:chosen?"var(--v-selectedBg)":"var(--v-card)",border:"1px solid var(--v-border)",borderLeft:"4px solid "+(chosen?"var(--v-accent)":statusColor),borderRadius:10,padding:isMobile?"11px 12px":"11px 16px",cursor:"pointer",display:"grid",gridTemplateColumns:isMobile?"minmax(0,1fr) auto":"minmax(195px,26%) minmax(220px,1fr) minmax(115px,18%) minmax(125px,auto)",columnGap:isMobile?10:15,rowGap:isMobile?10:0,alignItems:"center",minWidth:0,boxSizing:"border-box"}}>
+                    <div style={{display:"flex",gap:9,alignItems:"center",minWidth:0}}>
+                      {combineMode && <span aria-hidden="true" style={{width:18,height:18,borderRadius:4,border:"2px solid var(--v-accent)",background:chosen?"var(--v-accent)":"transparent",display:"grid",placeItems:"center",flexShrink:0,color:"#fff",fontSize:11}}>{chosen?"✓":""}</span>}
+                      <div style={{minWidth:0}}>
+                        <div style={{display:"flex",gap:8,alignItems:"baseline",flexWrap:"wrap"}}>
+                          <strong style={{fontSize:17,fontStyle:"italic",fontFamily:"Georgia,serif",color:"var(--v-text)",overflowWrap:"anywhere"}}>{w.word}</strong>
+                          {w.ipa&&<span style={{fontSize:10,color:"var(--v-muted)",fontFamily:"monospace"}}>{w.ipa}</span>}
                         </div>
-                        {w.translation && <div style={{ fontSize: 12, color: "var(--v-muted)" }}>{w.translation}</div>}
+                        {isMobile&&<div style={{fontSize:12,color:"var(--v-muted)",marginTop:3}}>{w.wordSr||w.translation||"—"}</div>}
                       </div>
                     </div>
-                    {!combineMode && (
-                      <div style={{ display: "flex", gap: 5, justifyContent: "flex-end", flexShrink: 0 }}>
-                        {[["★","new","#3b82f6","Novo"],["?","learning","#e11d48","Učim"],["✓","known","#22c55e","Znam"]].map(([label, s, color, tip]) => (
-                          <div key={s} style={{ position: "relative" }}>
-                            <button onClick={e => { e.stopPropagation(); updateStatus(w.id, s); }} style={{ background: w.status === s ? color : "transparent", border: "1px solid " + (w.status === s ? color : "rgba(255,255,255,0.2)"), color: w.status === s ? "#fff" : "rgba(255,255,255,0.25)", width: 24, height: 24, borderRadius: "50%", cursor: "pointer", fontSize: 11, fontWeight: 700, display: "flex", alignItems: "center", justifyContent: "center", transition: "all 0.15s" }} onMouseEnter={e => { const t = e.currentTarget.parentNode.querySelector(".tip"); if(t) t.style.opacity="1"; }} onMouseLeave={e => { const t = e.currentTarget.parentNode.querySelector(".tip"); if(t) t.style.opacity="0"; }}>{label}</button>
-                            <div className="tip" style={{ position: "absolute", bottom: 30, left: "50%", transform: "translateX(-50%)", background: "var(--v-panel)", border: "1px solid var(--v-border)", color: "var(--v-text)", padding: "3px 8px", borderRadius: 6, fontSize: 10, whiteSpace: "nowrap", pointerEvents: "none", opacity: 0, transition: "opacity 0.15s", fontFamily: "monospace", zIndex: 999 }}>{tip}</div>
-                          </div>
-                        ))}
-                        <div style={{ position: "relative" }}>
-                          <button onClick={e => { e.stopPropagation(); if (window.confirm(`Obrisati "${w.word}"?`)) deleteWord(w.id); }} style={{ background: "transparent", border: "1px solid rgba(255,255,255,0.2)", color: "var(--v-statusInactive)", width: 24, height: 24, borderRadius: "50%", cursor: "pointer", fontSize: 13, fontWeight: 700, display: "flex", alignItems: "center", justifyContent: "center", transition: "all 0.15s" }} onMouseEnter={e => { e.currentTarget.style.background = "rgba(255,255,255,0.15)"; e.currentTarget.style.color = "var(--v-text)"; e.currentTarget.style.borderColor = "rgba(255,255,255,0.5)"; const t = e.currentTarget.parentNode.querySelector(".tip"); if(t) t.style.opacity="1"; }} onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = "var(--v-statusInactive)"; e.currentTarget.style.borderColor = "rgba(255,255,255,0.2)"; const t = e.currentTarget.parentNode.querySelector(".tip"); if(t) t.style.opacity="0"; }}>✕</button>
-                          <div className="tip" style={{ position: "absolute", bottom: 30, left: "50%", transform: "translateX(-50%)", background: "var(--v-panel)", border: "1px solid var(--v-border)", color: "var(--v-text)", padding: "3px 8px", borderRadius: 6, fontSize: 10, whiteSpace: "nowrap", pointerEvents: "none", opacity: 0, transition: "opacity 0.15s", fontFamily: "monospace", zIndex: 999 }}>Briši</div>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                ))}
+                    {!isMobile&&<div style={{minWidth:0}}>
+                      <div title={w.wordSr||w.translation||""} style={{fontSize:13,color:"var(--v-text)",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{w.wordSr||w.translation||"—"}</div>
+                      {tags.length>0&&<div style={{display:"flex",gap:5,marginTop:5,overflow:"hidden"}}>
+                        {tags.slice(0,3).map(tag=><span key={tag} style={{fontSize:10,color:"var(--v-accentSoft)",background:"var(--v-elevated)",padding:"2px 7px",borderRadius:7,whiteSpace:"nowrap",maxWidth:110,overflow:"hidden",textOverflow:"ellipsis"}}>{tag}</span>)}
+                        {tags.length>3&&<span style={{fontSize:10,color:"var(--v-muted)"}}>+{tags.length-3}</span>}
+                      </div>}
+                    </div>}
+                    {!isMobile&&progressBlock}
+                    {!combineMode ? <div style={{display:"flex",alignItems:"center",justifyContent:"flex-end",gap:7,minWidth:0}}>
+                      <select aria-label={"Status za "+w.word} title={"Status za "+w.word} value={w.status}
+                        onClick={e=>e.stopPropagation()} onChange={e=>{e.stopPropagation();updateStatus(w.id,e.target.value);}}
+                        style={{background:"var(--v-elevated)",color:statusColor,border:"1px solid var(--v-border)",borderRadius:8,padding:"7px 5px",fontSize:11,fontWeight:700,cursor:"pointer",maxWidth:92}}>
+                        <option value="new">★ Novo</option><option value="learning">◔ Učim</option><option value="known">✓ Znam</option>
+                      </select>
+                      {!isMobile&&<button type="button" aria-label={"Obriši "+w.word} title="Obriši reč"
+                        onClick={e=>{e.stopPropagation();if(window.confirm('Obrisati "'+w.word+'"?'))deleteWord(w.id);}}
+                        style={{background:"transparent",border:"1px solid var(--v-border)",color:"var(--v-muted)",borderRadius:8,padding:"7px 9px",fontSize:14,cursor:"pointer"}}>×</button>}
+                    </div> : <div style={{justifySelf:"end",color:"var(--v-accent)",fontSize:11}}>{chosen?"✓ Izabrano":"Izaberi"}</div>}
+                    {isMobile&&<div style={{gridColumn:"1 / -1"}}>{progressBlock}</div>}
+                  </div>;
+                })}
+                <div style={{fontSize:11,color:"var(--v-muted)",padding:"7px 3px"}}>Napredak je procena iz ocenjenih SRS ponavljanja i testova; ručni status ga ne povećava. Bez pokušaja: 0%.</div>
               </div>
             )
           )}
