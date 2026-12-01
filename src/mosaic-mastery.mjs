@@ -34,3 +34,25 @@ export function learningNeedWeight(word, stats = {}, schedule = null) {
   if (recent[0]?.grade === "again") need += 0.7;
   return Math.max(2.5, Math.min(14.8, need));
 }
+
+
+// A deliberately conservative estimate, using only assessed SRS and test results.
+// Manually setting Novo/Učim/Znam does NOT manufacture learning progress.
+export function learningProgressPercent(stats = {}, schedule = null) {
+  const total = Math.max(0, Number(stats.total) || 0);
+  if (!total) return 0;
+  const good = Math.min(total, Math.max(0, Number(stats.good) || 0));
+  const hard = Math.min(total - good, Math.max(0, Number(stats.hard) || 0));
+  const allQuality = (good + 0.35 * hard) / total;
+  const events = Array.isArray(stats.events) ? stats.events : [];
+  const recent = events.filter(e => Number.isFinite(e.time)).sort((a,b)=>b.time-a.time).slice(0,5);
+  const recentQuality = recent.length
+    ? recent.reduce((sum, e)=>sum+(e.grade==="good"?1:e.grade==="hard"?0.35:0),0)/recent.length
+    : allQuality;
+  const streak = Math.max(0, Number(schedule?.streak) || 0);
+  const interval = Math.max(0, Number(schedule?.interval_days) || 0);
+  const quality = 0.4 * allQuality + 0.3 * recentQuality
+    + 0.15 * Math.min(1, streak / 5) + 0.15 * Math.min(1, interval / 21);
+  const evidence = Math.min(1, total / 6);
+  return Math.max(0, Math.min(99, Math.round(quality * evidence * 100)));
+}
