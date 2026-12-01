@@ -653,10 +653,11 @@ export default function VocabTracker() {
           rows=await fetchAiUsagePages(accessToken);
         }
       }
+      if (aiUsageUserRef.current!==userId) return; // Account changed during an in-flight request.
       setAiCloudEvents(rows);
       setAiCloudStatus("ready");
     } catch(error) {
-      setAiCloudStatus(error.message||"Evidencija nije dostupna.");
+      if (aiUsageUserRef.current===userId) setAiCloudStatus(error.message||"Evidencija nije dostupna.");
     }
   };
   useEffect(() => {
