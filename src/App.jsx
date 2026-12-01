@@ -1,5 +1,12 @@
 import { useState, useEffect, useRef, useMemo } from "react";
 
+// Shared concise prompt for standard and quick-add dictionary lookups.
+function dictionaryPrompt(term) {
+  return `Serbian B1 English dictionary. Input: "${term}". Detect source language.
+Return ONLY valid JSON with: {"wordEn":"English term","wordSr":"Serbian translation","partOfSpeech":"noun/verb/etc","ipa":"/IPA/","synonyms":["English synonym"],"sentences":[{"en":"Natural English example","sr":"Serbian translation"}]}.
+Always place English in wordEn and Serbian in wordSr. Give 3–10 accurate synonyms (fewer if none), and exactly 3 varied, natural B1–B2 example sentences. No markdown.`;
+}
+
 const SUPABASE_URL = "https://evajlksybjhnqvrykimf.supabase.co";
 const SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImV2YWpsa3N5YmpobnF2cnlraW1mIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA2NzY4NjgsImV4cCI6MjA5NjI1Mjg2OH0.WAdG0kvqXNPtgivfZwPxFDOUnmnEk95rYokK0gSRXa4";
 
@@ -708,7 +715,7 @@ export default function VocabTracker() {
     try {
       const res = await fetch("/api/claude", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model: "claude-sonnet-4-5", max_tokens: 500, messages: [{ role: "user", content: `You are a dictionary for a Serbian B1 English learner. User typed: "${word.trim()}". Detect if English or Serbian. RULE: wordEn MUST always be the English word/phrase, wordSr MUST always be the Serbian word/phrase. If user typed Serbian, translate to English for wordEn. If user typed English, translate to Serbian for wordSr. Include 3-10 English synonyms (only real synonyms, as many as truly exist). 3 natural example sentences in English with Serbian translations, varied contexts. Reply ONLY valid JSON, no markdown:\n{"wordEn":"ENGLISH word","wordSr":"SRPSKA rec","partOfSpeech":"type","ipa":"/IPA pronunciation/","synonyms":["syn1","syn2","syn3"],"sentences":[{"en":"s1","sr":"p1"},{"en":"s2","sr":"p2"},{"en":"s3","sr":"p3"}]}` }] })
+        body: JSON.stringify({ task: "dictionary", max_tokens: 700, messages: [{ role: "user", content: dictionaryPrompt(word.trim()) }] })
       });
       const data = await res.json();
       const text = data.content?.find(b => b.type === "text")?.text || "";
@@ -723,7 +730,7 @@ export default function VocabTracker() {
     try {
       const res = await fetch("/api/claude", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model: "claude-sonnet-4-5", max_tokens: 200, messages: [{ role: "user", content: `Give me 1 NEW example sentence for "${word}", NOT these:\n${currentSentences?.map(s => "- " + (s.en || s)).join("\n")}\nReply ONLY JSON object:\n{"en":"new sentence","sr":"prevod na srpski"}` }] })
+        body: JSON.stringify({ task: "examples", max_tokens: 240, messages: [{ role: "user", content: `Give me 1 NEW example sentence for "${word}", NOT these:\n${currentSentences?.map(s => "- " + (s.en || s)).join("\n")}\nReply ONLY JSON object:\n{"en":"new sentence","sr":"prevod na srpski"}` }] })
       });
       const data = await res.json();
       const text = data.content?.find(b => b.type === "text")?.text || "";
@@ -858,7 +865,7 @@ export default function VocabTracker() {
     try {
       const res = await fetch("/api/claude", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model: "claude-sonnet-4-5", max_tokens: 500, messages: [{ role: "user", content: `You are a dictionary for a Serbian B1 English learner. User typed: "${word.trim()}". Detect if English or Serbian. RULE: wordEn MUST always be the English word/phrase, wordSr MUST always be the Serbian word/phrase. If user typed Serbian, translate to English for wordEn. If user typed English, translate to Serbian for wordSr. Include 3-10 English synonyms (only real synonyms, as many as truly exist). 3 natural example sentences in English with Serbian translations, varied contexts. Reply ONLY valid JSON, no markdown:\n{"wordEn":"ENGLISH word","wordSr":"SRPSKA rec","partOfSpeech":"type","ipa":"/IPA pronunciation/","synonyms":["syn1","syn2"],"sentences":[{"en":"s1","sr":"p1"},{"en":"s2","sr":"p2"},{"en":"s3","sr":"p3"}]}` }] })
+        body: JSON.stringify({ task: "dictionary", max_tokens: 700, messages: [{ role: "user", content: dictionaryPrompt(word.trim()) }] })
       });
       const data = await res.json();
       const text = data.content?.find(b => b.type === "text")?.text || "";
@@ -990,7 +997,7 @@ export default function VocabTracker() {
       const wordList = sel.map(w => w.word).join(", ");
       const res = await fetch("/api/claude", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model: "claude-sonnet-4-5", max_tokens: 400, messages: [{ role: "user", content: `Write 3 natural English sentences that ALL use these words together: ${wordList}\nEach sentence must contain ALL the listed words. B1-B2 level.\nReply ONLY JSON array:\n[{"en":"sentence 1","sr":"srpski prevod"},{"en":"sentence 2","sr":"srpski prevod"},{"en":"sentence 3","sr":"srpski prevod"}]` }] })
+        body: JSON.stringify({ task: "combine", max_tokens: 500, messages: [{ role: "user", content: `Write 3 natural English sentences that ALL use these words together: ${wordList}\nEach sentence must contain ALL the listed words. B1-B2 level.\nReply ONLY JSON array:\n[{"en":"sentence 1","sr":"srpski prevod"},{"en":"sentence 2","sr":"srpski prevod"},{"en":"sentence 3","sr":"srpski prevod"}]` }] })
       });
       const data = await res.json();
       const text = data.content?.find(b => b.type === "text")?.text || "";
@@ -1039,10 +1046,10 @@ export default function VocabTracker() {
   };
 
   // v8 uses the existing /api/claude proxy. It does not expose any new API key.
-  const requestAiLearning = async (prompt, maxTokens = 850) => {
+  const requestAiLearning = async (prompt, maxTokens = 850, task = "story") => {
     const response = await fetch("/api/claude", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model: "claude-sonnet-4-5", max_tokens: maxTokens,
+      body: JSON.stringify({ task, max_tokens: maxTokens,
         messages: [{ role: "user", content: prompt }] })
     });
     if (!response.ok) throw new Error(`AI servis nije dostupan (${response.status}).`);
@@ -1085,14 +1092,14 @@ export default function VocabTracker() {
     setAiLabBusy(true);
     try {
       if (mode === "story") {
-        const text = await requestAiLearning(`Create an original short, coherent B1-B2 English story (120-180 words) naturally using these vocabulary entries: ${aiLabVocabulary}. Include the given English words naturally; do not force all if unnatural. Provide a full natural Serbian translation. Reply ONLY JSON: {"title":"English title","paragraphs":["English paragraph 1","English paragraph 2","English paragraph 3"],"serbian":"Complete Serbian translation","usedWords":["English word"]}. No markdown.`, 1100);
+        const text = await requestAiLearning(`Create an original short, coherent B1-B2 English story (120-180 words) naturally using these vocabulary entries: ${aiLabVocabulary}. Include the given English words naturally; do not force all if unnatural. Provide a full natural Serbian translation. Reply ONLY JSON: {"title":"English title","paragraphs":["English paragraph 1","English paragraph 2","English paragraph 3"],"serbian":"Complete Serbian translation","usedWords":["English word"]}. No markdown.`, 1100, "story");
         const data = parseAiLearningJson(text);
         if (!Array.isArray(data.paragraphs) || !data.paragraphs.length ||
             !data.paragraphs.every(p => typeof p === "string" && p.trim()) ||
             typeof data.serbian !== "string") throw new Error("Priča nije pravilno generisana.");
         setAiLabStory(data);
       } else if (mode === "cloze") {
-        const text = await requestAiLearning(`Create exactly 5 B1-B2 English cloze exercises using these words/phrases: ${aiLabVocabulary}. Each exercise must have a complete grammatical English sentence containing one target word once. Return ONLY JSON {"exercises":[{"sentence":"Sentence with _____ replacing the missing target word or phrase","answer":"exact English missing word/phrase","translation":"Serbian translation of full sentence","hint":"short Serbian hint"}]}. All five should be meaningful and different. No markdown.`, 1000);
+        const text = await requestAiLearning(`Create exactly 5 B1-B2 English cloze exercises using these words/phrases: ${aiLabVocabulary}. Each exercise must have a complete grammatical English sentence containing one target word once. Return ONLY JSON {"exercises":[{"sentence":"Sentence with _____ replacing the missing target word or phrase","answer":"exact English missing word/phrase","translation":"Serbian translation of full sentence","hint":"short Serbian hint"}]}. All five should be meaningful and different. No markdown.`, 1000, "cloze");
         const data = parseAiLearningJson(text);
         const exerciseList = (Array.isArray(data.exercises) ? data.exercises : [])
           .filter(x => x && typeof x.sentence === "string" && x.sentence.includes("_____") &&
@@ -1112,7 +1119,7 @@ export default function VocabTracker() {
     setAiLabChat(history); setAiLabChatInput(""); setAiLabError(""); setAiLabBusy(true);
     try {
       const context = history.slice(-8).map(m => `${m.role === "user" ? "Learner" : "Tutor"}: ${m.content}`).join("\n");
-      const text = await requestAiLearning(`You are a supportive English B1-B2 conversation tutor. Chat with the learner in natural English, asking one brief follow-up question per turn. Encourage using these target words: ${aiLabVocabulary}. Gently correct an English error in one short sentence when relevant. Do not pretend to be the learner. Keep each response under 75 words. Conversation:\n${context}\nTutor:`, 200);
+      const text = await requestAiLearning(`You are a supportive English B1-B2 conversation tutor. Chat with the learner in natural English, asking one brief follow-up question per turn. Encourage using these target words: ${aiLabVocabulary}. Gently correct an English error in one short sentence when relevant. Do not pretend to be the learner. Keep each response under 75 words. Conversation:\n${context}\nTutor:`, 200, "chat");
       setAiLabChat(prev => [...prev, { role: "assistant", content: text.replace(/^Tutor:\s*/i, "") }]);
     } catch (error) { setAiLabError(error.message || "AI razgovor nije dostupan."); }
     finally { setAiLabBusy(false); }
