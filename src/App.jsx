@@ -838,7 +838,7 @@ export default function VocabTracker() {
     setAiLoading(true); setAiError(null); setAiData(null);
     try {
       const res = await fetch("/api/claude", {
-        method: "POST", headers: { "Content-Type": "application/json" },
+        method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
         body: JSON.stringify({ task: "dictionary", model: aiSelectedModels.dictionary, max_tokens: 1600, messages: [{ role: "user", content: dictionaryPrompt(word.trim()) }] })
       });
       const text = await readClaudeResponse(res,trackAiUsage,"dictionary");
@@ -852,7 +852,7 @@ export default function VocabTracker() {
     setRegenLoading(true);
     try {
       const res = await fetch("/api/claude", {
-        method: "POST", headers: { "Content-Type": "application/json" },
+        method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
         body: JSON.stringify({ task: "examples", model: aiSelectedModels.examples, max_tokens: 240, messages: [{ role: "user", content: `Give me 1 NEW example sentence for "${word}", NOT these:\n${currentSentences?.map(s => "- " + (s.en || s)).join("\n")}\nReply ONLY JSON object:\n{"en":"new sentence","sr":"prevod na srpski"}` }] })
       });
       const text = await readClaudeResponse(res,trackAiUsage,"examples");
@@ -1012,7 +1012,7 @@ export default function VocabTracker() {
     setQuickAdding(true); setPopup(null);
     try {
       const res = await fetch("/api/claude", {
-        method: "POST", headers: { "Content-Type": "application/json" },
+        method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
         body: JSON.stringify({ task: "dictionary", model: aiSelectedModels.dictionary, max_tokens: 1600, messages: [{ role: "user", content: dictionaryPrompt(word.trim()) }] })
       });
       const text = await readClaudeResponse(res,trackAiUsage,"dictionary");
@@ -1143,7 +1143,7 @@ export default function VocabTracker() {
     try {
       const wordList = sel.map(w => w.word).join(", ");
       const res = await fetch("/api/claude", {
-        method: "POST", headers: { "Content-Type": "application/json" },
+        method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
         body: JSON.stringify({ task: "combine", model: aiSelectedModels.combine, max_tokens: 500, messages: [{ role: "user", content: `Write 3 natural English sentences that ALL use these words together: ${wordList}\nEach sentence must contain ALL the listed words. B1-B2 level.\nReply ONLY JSON array:\n[{"en":"sentence 1","sr":"srpski prevod"},{"en":"sentence 2","sr":"srpski prevod"},{"en":"sentence 3","sr":"srpski prevod"}]` }] })
       });
       const text = await readClaudeResponse(res,trackAiUsage,"combine");
@@ -1194,7 +1194,7 @@ export default function VocabTracker() {
   // v8 uses the existing /api/claude proxy. It does not expose any new API key.
   const requestAiLearning = async (prompt, maxTokens = 850, task = "story") => {
     const response = await fetch("/api/claude", {
-      method: "POST", headers: { "Content-Type": "application/json" },
+      method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
       body: JSON.stringify({ task, model: aiSelectedModels[task], max_tokens: maxTokens,
         messages: [{ role: "user", content: prompt }] })
     });
