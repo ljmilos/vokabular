@@ -1604,14 +1604,15 @@ export default function VocabTracker() {
             <button className="v8-primary" onClick={() => startAiLearning(aiLabMode)} disabled={aiLabBusy || !aiLabPool.length}>
               {aiLabBusy ? "⟳ Generišem..." : aiLabMode === "story" ? "Generiši priču" : aiLabMode === "cloze" ? "Generiši zadatke" : aiLabMode === "listen" ? "Nova reč za diktat" : "Započni novi razgovor"}
             </button>
+            {aiLabMode === "story" && <button type="button" className="v8-secondary"
+              style={{marginLeft:"auto"}}
+              title="Sačuvane priče iz ovog browsera. Otvaranje ne troši AI tokene."
+              aria-expanded={storyLibraryOpen}
+              onClick={()=>setStoryLibraryOpen(v=>!v)}>
+              📚 Moje priče ({savedAiStories.length}) {storyLibraryOpen ? "▴" : "▾"}
+            </button>}
           </div>
           {aiLabError && <div className="v8-error" role="alert">{aiLabError}</div>}
-          {aiLabMode === "story" && <div style={{marginTop:12,marginBottom:8}}>
-            <button type="button" className="v8-secondary" onClick={()=>setStoryLibraryOpen(v=>!v)}>
-              📚 Moje priče ({savedAiStories.length}) {storyLibraryOpen ? "▴" : "▾"}
-            </button>
-            <span style={{fontSize:12,color:"var(--v-muted)",marginLeft:12}}>Čuvaju se u ovom browseru. Otvaranje ne troši AI tokene.</span>
-          </div>}
           {aiLabMode === "story" && storyLibraryOpen && <section className="v8-card" style={{marginBottom:16}}>
             <div className="v8-eyebrow">BIBLIOTEKA AI PRIČA</div>
             <input type="search" value={storyLibraryQuery} onChange={e=>setStoryLibraryQuery(e.target.value)}
