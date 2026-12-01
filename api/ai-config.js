@@ -14,8 +14,12 @@ export const AI_TASKS = Object.freeze({
   chat:       { tier: "quality", maxTokens: 260 },
 });
 
-export function resolveAiTask(task) {
+export const SELECTABLE_MODELS = Object.freeze([
+  "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5",
+]);
+
+export function resolveAiTask(task, requestedModel = null) {
   const entry = Object.prototype.hasOwnProperty.call(AI_TASKS, task) ? AI_TASKS[task] : null;
   if (!entry) return null;
-  return { model: AI_MODELS[entry.tier], maxTokens: entry.maxTokens };
+  return { model: SELECTABLE_MODELS.includes(requestedModel) ? requestedModel : AI_MODELS[entry.tier], maxTokens: entry.maxTokens };
 }
