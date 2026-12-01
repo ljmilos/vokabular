@@ -374,7 +374,15 @@ function WordMosaic({words, srsHistory, testHistory, srsSchedules, onOpen, combi
   const [width, setWidth] = useState(960);
   const [shuffleSeed, setShuffleSeed] = useState(17);
   const [criterion, setCriterion] = useState(() => {
-    try { return localStorage.getItem("vocab_mosaic_criterion") || "mastery"; } catch { return "difficulty"; }
+    try {
+      // Select learning progress once on upgrading; then preserve future user choices.
+      if (!localStorage.getItem("vocab_mosaic_mastery_v1")) {
+        localStorage.setItem("vocab_mosaic_mastery_v1", "1");
+        localStorage.setItem("vocab_mosaic_criterion", "mastery");
+        return "mastery";
+      }
+      return localStorage.getItem("vocab_mosaic_criterion") || "mastery";
+    } catch { return "mastery"; }
   });
   const [limit, setLimit] = useState(() => {
     try { return Number(localStorage.getItem("vocab_mosaic_limit")) || 0; } catch { return 0; }
