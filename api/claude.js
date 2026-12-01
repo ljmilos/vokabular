@@ -15,7 +15,7 @@ export default async function handler(req, res) {
     return res.status(503).json({ error: { message: "Auth configuration is not available." } });
   }
   try {
-    const authResponse = await fetch(process.env.SUPABASE_URL.replace(/\\/$/,"") + "/auth/v1/user", {
+    const authResponse = await fetch(process.env.SUPABASE_URL.replace(/[/]$/,"") + "/auth/v1/user", {
       headers: { apikey: process.env.SUPABASE_KEY, Authorization: "Bearer " + accessToken }
     });
     if (!authResponse.ok) return res.status(401).json({ error: { message: "Sesija je istekla. Prijavi se ponovo." } });
