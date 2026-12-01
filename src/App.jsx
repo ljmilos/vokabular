@@ -618,8 +618,34 @@ export default function VocabTracker() {
         headers:{apikey:SUPABASE_KEY,Authorization:"Bearer "+accessToken}
       });
       if(!response.ok)throw new Error(response.status===404?"SQL migracija još nije primenjena.":"Evidencija nije dostupna (HTTP "+response.status+").");
-      const rows=await response.json();
-      setAiCloudEvents(Array.isArray(rows)?rows:[]);
+      let rows=await response.json();
+      if(!Array.isArray(rows))rows=[];
+      // Sync local events from calls made before the SQL table was available.
+      // IDs make these inserts idempotent; already-saved cloud entries are skipped.
+      const cloudIds=new Set(rows.map(row=>row.id));
+      const pending=readLocalUsageEvents(userId,window.localStorage)
+        .filter(row=>row?.id&&!cloudIds.has(row.id));
+      if(pending.length){
+        const payload=pending.map(row=>({
+          id:row.id,user_id:userId,session_id:row.session_id,task:row.task,
+          model:row.model,input_tokens:row.input_tokens,
+          output_tokens:row.output_tokens,estimated_cost_usd:row.estimated_cost_usd,
+          created_at:row.created_at
+        }));
+        const sync=await fetch(`${SUPABASE_URL}/rest/v1/vocab_ai_usage_events`,{
+          method:"POST",
+          headers:{apikey:SUPABASE_KEY,Authorization:"Bearer "+accessToken,
+            "Content-Type":"application/json",Prefer:"resolution=ignore-duplicates,return=minimal"},
+          body:JSON.stringify(payload)
+        });
+        if(sync.ok){
+          const updated=await fetch(`${SUPABASE_URL}/rest/v1/vocab_ai_usage_events?select=id,user_id,session_id,task,model,input_tokens,output_tokens,estimated_cost_usd,created_at&order=created_at.desc&limit=10000`,{
+            headers:{apikey:SUPABASE_KEY,Authorization:"Bearer "+accessToken}
+          });
+          if(updated.ok)rows=await updated.json();
+        }
+      }
+      setAiCloudEvents(rows);
       setAiCloudStatus("ready");
     } catch(error) {
       setAiCloudStatus(error.message||"Evidencija nije dostupna.");
@@ -688,6 +714,7 @@ export default function VocabTracker() {
   const aiCurrentSessionUsage=sumUsageEvents(aiCombinedEvents.filter(e=>e.session_id===aiLoginSession?.id));
   const aiMonthlyUsage=usageByMonth(aiCombinedEvents);
   const aiVisibleMonths=aiUsageRange==="12m" ? aiMonthlyUsage.slice(-12) : aiMonthlyUsage;
+  const aiGraphMaximum=Math.max(0.000001,...aiVisibleMonths.map(row=>row.cost));
   const createAiRequest=()=>({
     request_id:crypto.randomUUID(),
     session_id:ensureLoginSession(user.id,window.localStorage,()=>crypto.randomUUID()).id
@@ -737,6 +764,11 @@ export default function VocabTracker() {
           if (Array.isArray(rows)) setWords(rows.map(normalize));
           setLoading(false);
         } else {
+          try {
+            const part=savedToken.split(".")[1];
+            const identity=JSON.parse(atob(part.replace(/-/g,"+").replace(/_/g,"/"))).sub;
+            if(identity)endLoginSession(identity,localStorage);
+          } catch {}
           localStorage.removeItem("sb_token");
           setLoading(false);
         }
@@ -1250,6 +1282,7 @@ export default function VocabTracker() {
         setAuthError("Registracija uspješna! Provjeri email i potvrdi nalog, zatim se prijavi.");
       } else if (data.access_token) {
         localStorage.setItem("sb_token", data.access_token);
+        endLoginSession(data.user.id,localStorage); // Fresh sign-in always begins a new session.
         setToken(data.access_token);
         setUser(data.user);
         const rows = await db.getAll(data.access_token);
@@ -1515,7 +1548,7 @@ export default function VocabTracker() {
                   </div>
                 )}
               </div>
-              <button onClick={() => { supabaseAuth.signOut(token); localStorage.removeItem("sb_token"); setUser(null); setToken(null); setWords([]); }} style={{ background: "none", border: "1px solid var(--v-border)", color: "var(--v-muted)", padding: "4px 10px", borderRadius: 6, cursor: "pointer", fontSize: 11, fontFamily: "monospace" }}>odjavi se</button>
+              <button onClick={() => { supabaseAuth.signOut(token).catch(()=>{}); clearSignedInSession(user.id); }} style={{ background: "none", border: "1px solid var(--v-border)", color: "var(--v-muted)", padding: "4px 10px", borderRadius: 6, cursor: "pointer", fontSize: 11, fontFamily: "monospace" }}>odjavi se</button>
             </div>
           </div>
           <div className="vocab-topnav v9-navigation" style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 16 }}>
