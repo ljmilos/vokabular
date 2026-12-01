@@ -55,7 +55,7 @@ export function usageByMonth(events) {
  for(const event of events) {
   const date=new Date(event.created_at);
   if(!Number.isFinite(date.getTime()))continue;
-  const month=date.toISOString().slice(0,7);
+  const month=String(date.getFullYear())+"-"+String(date.getMonth()+1).padStart(2,"0");
   const agg=months.get(month)||{month,...makeEmptyUsage()};
   const subtotal=sumUsageEvents([event]);
   agg.calls+=subtotal.calls;agg.input+=subtotal.input;agg.output+=subtotal.output;agg.cost+=subtotal.cost;
