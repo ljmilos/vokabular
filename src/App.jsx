@@ -733,7 +733,7 @@ export default function VocabTracker() {
     try {
       const res = await fetch("/api/claude", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ task: "dictionary", max_tokens: 700, messages: [{ role: "user", content: dictionaryPrompt(word.trim()) }] })
+        body: JSON.stringify({ task: "dictionary", max_tokens: 1600, messages: [{ role: "user", content: dictionaryPrompt(word.trim()) }] })
       });
       const text = await readClaudeResponse(res);
       setAiData(parseClaudeJson(text));
@@ -881,7 +881,7 @@ export default function VocabTracker() {
     try {
       const res = await fetch("/api/claude", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ task: "dictionary", max_tokens: 700, messages: [{ role: "user", content: dictionaryPrompt(word.trim()) }] })
+        body: JSON.stringify({ task: "dictionary", max_tokens: 1600, messages: [{ role: "user", content: dictionaryPrompt(word.trim()) }] })
       });
       const text = await readClaudeResponse(res);
       const ai = parseClaudeJson(text);
@@ -1101,14 +1101,14 @@ export default function VocabTracker() {
     setAiLabBusy(true);
     try {
       if (mode === "story") {
-        const text = await requestAiLearning(`Create an original short, coherent B1-B2 English story (120-180 words) naturally using these vocabulary entries: ${aiLabVocabulary}. Include the given English words naturally; do not force all if unnatural. Provide a full natural Serbian translation. Reply ONLY JSON: {"title":"English title","paragraphs":["English paragraph 1","English paragraph 2","English paragraph 3"],"serbian":"Complete Serbian translation","usedWords":["English word"]}. No markdown.`, 1100, "story");
+        const text = await requestAiLearning(`Create an original short, coherent B1-B2 English story (120-180 words) naturally using these vocabulary entries: ${aiLabVocabulary}. Include the given English words naturally; do not force all if unnatural. Provide a full natural Serbian translation. Reply ONLY JSON: {"title":"English title","paragraphs":["English paragraph 1","English paragraph 2","English paragraph 3"],"serbian":"Complete Serbian translation","usedWords":["English word"]}. No markdown.`, 2600, "story");
         const data = parseAiLearningJson(text);
         if (!Array.isArray(data.paragraphs) || !data.paragraphs.length ||
             !data.paragraphs.every(p => typeof p === "string" && p.trim()) ||
             typeof data.serbian !== "string") throw new Error("Priča nije pravilno generisana.");
         setAiLabStory(data);
       } else if (mode === "cloze") {
-        const text = await requestAiLearning(`Create exactly 5 B1-B2 English cloze exercises using these words/phrases: ${aiLabVocabulary}. Each exercise must have a complete grammatical English sentence containing one target word once. Return ONLY JSON {"exercises":[{"sentence":"Sentence with _____ replacing the missing target word or phrase","answer":"exact English missing word/phrase","translation":"Serbian translation of full sentence","hint":"short Serbian hint"}]}. All five should be meaningful and different. No markdown.`, 1000, "cloze");
+        const text = await requestAiLearning(`Create exactly 5 B1-B2 English cloze exercises using these words/phrases: ${aiLabVocabulary}. Each exercise must have a complete grammatical English sentence containing one target word once. Return ONLY JSON {"exercises":[{"sentence":"Sentence with _____ replacing the missing target word or phrase","answer":"exact English missing word/phrase","translation":"Serbian translation of full sentence","hint":"short Serbian hint"}]}. All five should be meaningful and different. No markdown.`, 1800, "cloze");
         const data = parseAiLearningJson(text);
         const exerciseList = (Array.isArray(data.exercises) ? data.exercises : [])
           .filter(x => x && typeof x.sentence === "string" && x.sentence.includes("_____") &&
