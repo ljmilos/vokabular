@@ -1,10 +1,12 @@
 import { useState, useEffect, useRef, useMemo } from "react";
+import { AI_MODEL_OPTIONS, AI_CATEGORIES, DEFAULT_AI_MODELS, emptyUsage, readAiSettings, saveAiModels, saveRemainingBudget, recordAiUsage } from "./ai-usage.mjs";
 import { learningNeedWeight, learningProgressPercent } from "./mosaic-mastery.mjs";
 import { loadSavedStories, saveStoryLocally, deleteStoryLocally, searchSavedStories } from "./story-library.mjs";
 
 // Surface provider and Preview configuration errors instead of hiding them.
-async function readClaudeResponse(response) {
+async function readClaudeResponse(response, onUsage, task) {
   const data = await response.json().catch(() => null);
+  if (data?.usage && data?.model) { try { onUsage?.(data, task); } catch { /* metrics must not block AI answers */ } }
   if (!response.ok || data?.error) {
     const detail = data?.error?.message || data?.message || "Nepoznata greška AI servisa.";
     throw new Error(`AI (${response.status}): ${detail}`);
@@ -475,6 +477,13 @@ function WordMosaic({words, srsHistory, testHistory, srsSchedules, onOpen, combi
 export default function VocabTracker() {
   const [emailConfirmed, setEmailConfirmed] = useState(false);
   const [user, setUser] = useState(null);
+  const [aiSelectedModels, setAiSelectedModels] = useState({...DEFAULT_AI_MODELS});
+  const [aiSessionUsage, setAiSessionUsage] = useState(emptyUsage);
+  const [aiLifetimeUsage, setAiLifetimeUsage] = useState(emptyUsage);
+  const [aiRemainingBudget, setAiRemainingBudget] = useState(null);
+  const [aiBudgetInput, setAiBudgetInput] = useState("");
+  const [aiSettingsNotice, setAiSettingsNotice] = useState("");
+  const aiUsageUserRef = useRef(null);
   const [token, setToken] = useState(() => localStorage.getItem("sb_token") || null);
   const [authView, setAuthView] = useState("login");
   const [authEmail, setAuthEmail] = useState("");
@@ -586,6 +595,54 @@ export default function VocabTracker() {
   const [saving, setSaving] = useState(false);
   const [isMobile, setIsMobile] = useState(typeof window !== "undefined" && window.innerWidth < 600); // NEW
   const debounceRef = useRef(null);
+
+  // Per-account settings and history are stored in this browser, not the Claude billing account.
+  useEffect(() => {
+    aiUsageUserRef.current=user?.id || null;
+    setAiSessionUsage(emptyUsage());
+    if (!user?.id) {
+      setAiSelectedModels({...DEFAULT_AI_MODELS});
+      setAiLifetimeUsage(emptyUsage());
+      setAiRemainingBudget(null);
+      setAiBudgetInput("");
+      return;
+    }
+    const current=readAiSettings(user.id,window.localStorage);
+    setAiSelectedModels(current.models);
+    setAiLifetimeUsage(current.total);
+    setAiRemainingBudget(current.remaining);
+    setAiBudgetInput(current.remaining===null?"":current.remaining.toFixed(4));
+  },[user?.id]);
+
+  const trackAiUsage=(data,task)=>{
+    const id=aiUsageUserRef.current;
+    if(!id)return;
+    const entry=recordAiUsage(id,data,window.localStorage);
+    if(!entry)return;
+    setAiLifetimeUsage(entry.total);
+    setAiRemainingBudget(entry.remaining);
+    setAiSessionUsage(prev=>({
+      calls:prev.calls+entry.delta.calls,
+      input:prev.input+entry.delta.input,
+      output:prev.output+entry.delta.output,
+      cost:prev.cost+entry.delta.cost
+    }));
+  };
+  const changeAiModel=(task,model)=>{
+    if(!user?.id)return;
+    const selected=saveAiModels(user.id,{...aiSelectedModels,[task]:model},window.localStorage);
+    setAiSelectedModels(selected);
+    setAiSettingsNotice("Model sačuvan. Koristiće se pri sledećem AI zahtevu.");
+  };
+  const setAiBalance=()=>{
+    if(!user?.id)return;
+    try {
+      const amount=saveRemainingBudget(user.id,aiBudgetInput,window.localStorage);
+      setAiRemainingBudget(amount);
+      setAiSettingsNotice("Procenjeni budžet postavljen. Ovo NIJE saldo očitan od Anthropic-a.");
+    } catch(e){setAiSettingsNotice(e.message);}
+  };
+  const aiMoney=value=>"$"+Number(value||0).toFixed(5);
 
   // NEW: track screen width
   useEffect(() => {
@@ -782,9 +839,9 @@ export default function VocabTracker() {
     try {
       const res = await fetch("/api/claude", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ task: "dictionary", max_tokens: 1600, messages: [{ role: "user", content: dictionaryPrompt(word.trim()) }] })
+        body: JSON.stringify({ task: "dictionary", model: aiSelectedModels.dictionary, max_tokens: 1600, messages: [{ role: "user", content: dictionaryPrompt(word.trim()) }] })
       });
-      const text = await readClaudeResponse(res);
+      const text = await readClaudeResponse(res,trackAiUsage,"dictionary");
       setAiData(parseClaudeJson(text));
     } catch (e) { setAiError(e?.message || "Greška pri učitavanju. Pokušaj ponovo."); }
     setAiLoading(false);
@@ -796,9 +853,9 @@ export default function VocabTracker() {
     try {
       const res = await fetch("/api/claude", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ task: "examples", max_tokens: 240, messages: [{ role: "user", content: `Give me 1 NEW example sentence for "${word}", NOT these:\n${currentSentences?.map(s => "- " + (s.en || s)).join("\n")}\nReply ONLY JSON object:\n{"en":"new sentence","sr":"prevod na srpski"}` }] })
+        body: JSON.stringify({ task: "examples", model: aiSelectedModels.examples, max_tokens: 240, messages: [{ role: "user", content: `Give me 1 NEW example sentence for "${word}", NOT these:\n${currentSentences?.map(s => "- " + (s.en || s)).join("\n")}\nReply ONLY JSON object:\n{"en":"new sentence","sr":"prevod na srpski"}` }] })
       });
-      const text = await readClaudeResponse(res);
+      const text = await readClaudeResponse(res,trackAiUsage,"examples");
       const newSentence = parseClaudeJson(text);
       setter(prev => [...(prev || currentSentences), newSentence]);
       showToast("Primer dodat ✓");
@@ -956,9 +1013,9 @@ export default function VocabTracker() {
     try {
       const res = await fetch("/api/claude", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ task: "dictionary", max_tokens: 1600, messages: [{ role: "user", content: dictionaryPrompt(word.trim()) }] })
+        body: JSON.stringify({ task: "dictionary", model: aiSelectedModels.dictionary, max_tokens: 1600, messages: [{ role: "user", content: dictionaryPrompt(word.trim()) }] })
       });
-      const text = await readClaudeResponse(res);
+      const text = await readClaudeResponse(res,trackAiUsage,"dictionary");
       const ai = parseClaudeJson(text);
       const row = await db.insert({ word: ai.wordEn || word.trim(), wordSr: ai.wordSr, translation: ai.wordSr, ipa: ai.ipa || "", partOfSpeech: ai.partOfSpeech, synonyms: ai.synonyms || [], sentences: ai.sentences, notes: "", imageUrl: null }, token);
       if (row) setWords(prev => [normalize(row), ...prev]);
@@ -1087,9 +1144,9 @@ export default function VocabTracker() {
       const wordList = sel.map(w => w.word).join(", ");
       const res = await fetch("/api/claude", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ task: "combine", max_tokens: 500, messages: [{ role: "user", content: `Write 3 natural English sentences that ALL use these words together: ${wordList}\nEach sentence must contain ALL the listed words. B1-B2 level.\nReply ONLY JSON array:\n[{"en":"sentence 1","sr":"srpski prevod"},{"en":"sentence 2","sr":"srpski prevod"},{"en":"sentence 3","sr":"srpski prevod"}]` }] })
+        body: JSON.stringify({ task: "combine", model: aiSelectedModels.combine, max_tokens: 500, messages: [{ role: "user", content: `Write 3 natural English sentences that ALL use these words together: ${wordList}\nEach sentence must contain ALL the listed words. B1-B2 level.\nReply ONLY JSON array:\n[{"en":"sentence 1","sr":"srpski prevod"},{"en":"sentence 2","sr":"srpski prevod"},{"en":"sentence 3","sr":"srpski prevod"}]` }] })
       });
-      const text = await readClaudeResponse(res);
+      const text = await readClaudeResponse(res,trackAiUsage,"combine");
       setCombineResult({ words: sel.map(w => w.word), sentences: parseClaudeJson(text) });
     } catch (e) { showToast(e?.message || "Greška, pokušaj ponovo", "#ef4444"); }
     setCombineLoading(false);
@@ -1138,10 +1195,10 @@ export default function VocabTracker() {
   const requestAiLearning = async (prompt, maxTokens = 850, task = "story") => {
     const response = await fetch("/api/claude", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ task, max_tokens: maxTokens,
+      body: JSON.stringify({ task, model: aiSelectedModels[task], max_tokens: maxTokens,
         messages: [{ role: "user", content: prompt }] })
     });
-    return readClaudeResponse(response);
+    return readClaudeResponse(response,trackAiUsage,task);
   };
   const parseAiLearningJson = text => {
     const cleaned = text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
