@@ -1,10 +1,13 @@
 import { useState, useEffect, useRef, useMemo } from "react";
+import { AI_MODEL_OPTIONS, AI_CATEGORIES, DEFAULT_AI_MODELS, emptyUsage, readAiSettings, saveAiModels, saveRemainingBudget, recordAiUsage } from "./ai-usage.mjs";
+import { ensureLoginSession, endLoginSession, getTokenExpiry, addLocalUsageEvent, readLocalUsageEvents, sumUsageEvents, usageByMonth, mergeById } from "./ai-usage-history.mjs";
 import { learningNeedWeight, learningProgressPercent } from "./mosaic-mastery.mjs";
 import { loadSavedStories, saveStoryLocally, deleteStoryLocally, searchSavedStories } from "./story-library.mjs";
 
 // Surface provider and Preview configuration errors instead of hiding them.
-async function readClaudeResponse(response) {
+async function readClaudeResponse(response, onUsage, task) {
   const data = await response.json().catch(() => null);
+  if (data?.usage && data?.model) { try { onUsage?.(data, task); } catch { /* metrics must not block AI answers */ } }
   if (!response.ok || data?.error) {
     const detail = data?.error?.message || data?.message || "Nepoznata greška AI servisa.";
     throw new Error(`AI (${response.status}): ${detail}`);
@@ -475,6 +478,18 @@ function WordMosaic({words, srsHistory, testHistory, srsSchedules, onOpen, combi
 export default function VocabTracker() {
   const [emailConfirmed, setEmailConfirmed] = useState(false);
   const [user, setUser] = useState(null);
+  const [aiSelectedModels, setAiSelectedModels] = useState({...DEFAULT_AI_MODELS});
+  const [aiSessionUsage, setAiSessionUsage] = useState(emptyUsage);
+  const [aiLoginSession, setAiLoginSession] = useState(null);
+  const [aiLocalEvents, setAiLocalEvents] = useState([]);
+  const [aiCloudEvents, setAiCloudEvents] = useState([]);
+  const [aiCloudStatus, setAiCloudStatus] = useState("loading");
+  const [aiUsageRange, setAiUsageRange] = useState("all");
+  const [aiLifetimeUsage, setAiLifetimeUsage] = useState(emptyUsage);
+  const [aiRemainingBudget, setAiRemainingBudget] = useState(null);
+  const [aiBudgetInput, setAiBudgetInput] = useState("");
+  const [aiSettingsNotice, setAiSettingsNotice] = useState("");
+  const aiUsageUserRef = useRef(null);
   const [token, setToken] = useState(() => localStorage.getItem("sb_token") || null);
   const [authView, setAuthView] = useState("login");
   const [authEmail, setAuthEmail] = useState("");
@@ -587,6 +602,148 @@ export default function VocabTracker() {
   const [isMobile, setIsMobile] = useState(typeof window !== "undefined" && window.innerWidth < 600); // NEW
   const debounceRef = useRef(null);
 
+  // A login session spans page refreshes, but ends on logout or token expiry.
+  const clearSignedInSession = (userId) => {
+    endLoginSession(userId,window.localStorage);
+    window.localStorage.removeItem("sb_token");
+    setUser(null);
+    setToken(null);
+    setWords([]);
+    setAiLoginSession(null);
+  };
+  // Page through the entire account log: Supabase often caps each response
+  // to 1,000 rows, regardless of a larger requested limit.
+  const fetchAiUsagePages=async(accessToken)=>{
+    const rows=[];
+    for(let offset=0;offset<100000;offset+=1000){
+      const response=await fetch(`${SUPABASE_URL}/rest/v1/vocab_ai_usage_events?select=id,user_id,session_id,task,model,input_tokens,output_tokens,estimated_cost_usd,created_at&order=created_at.desc&limit=1000&offset=${offset}`,{
+        headers:{apikey:SUPABASE_KEY,Authorization:"Bearer "+accessToken}
+      });
+      if(!response.ok)throw new Error(response.status===404?"SQL migracija još nije primenjena.":"Evidencija nije dostupna (HTTP "+response.status+").");
+      const page=await response.json();
+      if(!Array.isArray(page))throw new Error("Supabase je vratio neispravnu evidenciju.");
+      rows.push(...page);
+      if(page.length<1000)break;
+    }
+    return rows;
+  };
+  const reloadAiCloudEvents = async (userId,accessToken) => {
+    if (!userId || !accessToken) return;
+    try {
+      let rows=await fetchAiUsagePages(accessToken);
+      // Sync local events from calls made before the SQL table was available.
+      // IDs make these inserts idempotent; already-saved cloud entries are skipped.
+      const cloudIds=new Set(rows.map(row=>row.id));
+      const pending=readLocalUsageEvents(userId,window.localStorage)
+        .filter(row=>row?.id&&!cloudIds.has(row.id));
+      if(pending.length){
+        const payload=pending.map(row=>({
+          id:row.id,user_id:userId,session_id:row.session_id,task:row.task,
+          model:row.model,input_tokens:row.input_tokens,
+          output_tokens:row.output_tokens,estimated_cost_usd:row.estimated_cost_usd,
+          created_at:row.created_at
+        }));
+        const sync=await fetch(`${SUPABASE_URL}/rest/v1/vocab_ai_usage_events`,{
+          method:"POST",
+          headers:{apikey:SUPABASE_KEY,Authorization:"Bearer "+accessToken,
+            "Content-Type":"application/json",Prefer:"resolution=ignore-duplicates,return=minimal"},
+          body:JSON.stringify(payload)
+        });
+        if(sync.ok){
+          rows=await fetchAiUsagePages(accessToken);
+        }
+      }
+      if (aiUsageUserRef.current!==userId) return; // Account changed during an in-flight request.
+      setAiCloudEvents(rows);
+      setAiCloudStatus("ready");
+    } catch(error) {
+      if (aiUsageUserRef.current===userId) setAiCloudStatus(error.message||"Evidencija nije dostupna.");
+    }
+  };
+  useEffect(() => {
+    aiUsageUserRef.current=user?.id || null;
+    if (!user?.id || !token) {
+      setAiSelectedModels({...DEFAULT_AI_MODELS});
+      setAiSessionUsage(emptyUsage());
+      setAiLifetimeUsage(emptyUsage());
+      setAiLoginSession(null);
+      setAiLocalEvents([]);
+      setAiCloudEvents([]);
+      setAiCloudStatus("loading");
+      setAiRemainingBudget(null);
+      setAiBudgetInput("");
+      return;
+    }
+    const current=readAiSettings(user.id,window.localStorage);
+    setAiSelectedModels(current.models);
+    setAiLifetimeUsage(current.total);
+    setAiRemainingBudget(current.remaining);
+    setAiBudgetInput(current.remaining===null?"":current.remaining.toFixed(4));
+    const session=ensureLoginSession(user.id,window.localStorage,()=>crypto.randomUUID());
+    setAiLoginSession(session);
+    const local=readLocalUsageEvents(user.id,window.localStorage);
+    setAiLocalEvents(local);
+    setAiSessionUsage(sumUsageEvents(local.filter(e=>e.session_id===session.id)));
+    setAiCloudStatus("loading");
+    reloadAiCloudEvents(user.id,token);
+  },[user?.id,token]);
+
+  // The existing Supabase token has no automatic refresh workflow. An expired
+  // token ends the login session; refresh does not.
+  useEffect(()=>{
+    if(!user?.id||!token)return;
+    const checkExpiry=()=>{
+      const expires=getTokenExpiry(token);
+      if(expires!==null && Date.now()>=expires)clearSignedInSession(user.id);
+    };
+    checkExpiry();
+    const interval=setInterval(checkExpiry,30000);
+    window.addEventListener("focus",checkExpiry);
+    return ()=>{clearInterval(interval);window.removeEventListener("focus",checkExpiry);};
+  },[user?.id,token]);
+
+  const trackAiUsage=(data,task,requestId,sessionId)=>{
+    const id=aiUsageUserRef.current;
+    if(!id)return;
+    const entry=recordAiUsage(id,data,window.localStorage);
+    if(!entry)return;
+    const event={
+      id:requestId,session_id:sessionId,task,
+      model:data.model,input_tokens:entry.delta.input,
+      output_tokens:entry.delta.output,estimated_cost_usd:entry.delta.cost,
+      created_at:new Date().toISOString()
+    };
+    setAiLocalEvents(addLocalUsageEvent(id,event,window.localStorage));
+    setAiLifetimeUsage(entry.total);
+    setAiRemainingBudget(entry.remaining);
+    if(token)reloadAiCloudEvents(id,token);
+  };
+  const aiCombinedEvents=mergeById(aiCloudEvents,aiLocalEvents);
+  const aiReportedUsage=sumUsageEvents(aiCombinedEvents);
+  const aiCurrentSessionUsage=sumUsageEvents(aiCombinedEvents.filter(e=>e.session_id===aiLoginSession?.id));
+  const aiMonthlyUsage=usageByMonth(aiCombinedEvents);
+  const aiVisibleMonths=aiUsageRange==="12m" ? aiMonthlyUsage.slice(-12) : aiMonthlyUsage;
+  const aiGraphMaximum=Math.max(0.000001,...aiVisibleMonths.map(row=>row.cost));
+  const createAiRequest=()=>({
+    request_id:crypto.randomUUID(),
+    session_id:ensureLoginSession(user.id,window.localStorage,()=>crypto.randomUUID()).id
+  });
+  const changeAiModel=(task,model)=>{
+    if(!user?.id)return;
+    const selected=saveAiModels(user.id,{...aiSelectedModels,[task]:model},window.localStorage);
+    setAiSelectedModels(selected);
+    setAiSettingsNotice("Model sačuvan. Koristiće se pri sledećem AI zahtevu.");
+  };
+  const setAiBalance=()=>{
+    if(!user?.id)return;
+    try {
+      const amount=saveRemainingBudget(user.id,aiBudgetInput,window.localStorage);
+      setAiRemainingBudget(amount);
+      setAiSettingsNotice("Procenjeni budžet postavljen. Ovo NIJE saldo očitan od Anthropic-a.");
+    } catch(e){setAiSettingsNotice(e.message);}
+  };
+  const aiMoney=value=>"$"+Number(value||0).toFixed(5);
+
   // NEW: track screen width
   useEffect(() => {
     const handler = () => setIsMobile(window.innerWidth < 600);
@@ -616,6 +773,11 @@ export default function VocabTracker() {
           if (Array.isArray(rows)) setWords(rows.map(normalize));
           setLoading(false);
         } else {
+          try {
+            const part=savedToken.split(".")[1];
+            const identity=JSON.parse(atob(part.replace(/-/g,"+").replace(/_/g,"/"))).sub;
+            if(identity)endLoginSession(identity,localStorage);
+          } catch {}
           localStorage.removeItem("sb_token");
           setLoading(false);
         }
@@ -780,11 +942,12 @@ export default function VocabTracker() {
     if (cached) { setAiData({ wordEn: cached.word, wordSr: cached.wordSr, translation: cached.translation, partOfSpeech: cached.partOfSpeech, sentences: cached.sentences }); return; }
     setAiLoading(true); setAiError(null); setAiData(null);
     try {
+      const requestInfo=createAiRequest();
       const res = await fetch("/api/claude", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ task: "dictionary", max_tokens: 1600, messages: [{ role: "user", content: dictionaryPrompt(word.trim()) }] })
+        method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+        body: JSON.stringify({ ...requestInfo, task: "dictionary", model: aiSelectedModels.dictionary, max_tokens: 1600, messages: [{ role: "user", content: dictionaryPrompt(word.trim()) }] })
       });
-      const text = await readClaudeResponse(res);
+      const text = await readClaudeResponse(res,(data)=>trackAiUsage(data,"dictionary",requestInfo.request_id,requestInfo.session_id),"dictionary");
       setAiData(parseClaudeJson(text));
     } catch (e) { setAiError(e?.message || "Greška pri učitavanju. Pokušaj ponovo."); }
     setAiLoading(false);
@@ -794,11 +957,12 @@ export default function VocabTracker() {
     if ((currentSentences?.length || 0) >= 10) { showToast("Maksimum 10 primera!", "#f59e0b"); return; }
     setRegenLoading(true);
     try {
+      const requestInfo=createAiRequest();
       const res = await fetch("/api/claude", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ task: "examples", max_tokens: 240, messages: [{ role: "user", content: `Give me 1 NEW example sentence for "${word}", NOT these:\n${currentSentences?.map(s => "- " + (s.en || s)).join("\n")}\nReply ONLY JSON object:\n{"en":"new sentence","sr":"prevod na srpski"}` }] })
+        method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+        body: JSON.stringify({ ...requestInfo, task: "examples", model: aiSelectedModels.examples, max_tokens: 240, messages: [{ role: "user", content: `Give me 1 NEW example sentence for "${word}", NOT these:\n${currentSentences?.map(s => "- " + (s.en || s)).join("\n")}\nReply ONLY JSON object:\n{"en":"new sentence","sr":"prevod na srpski"}` }] })
       });
-      const text = await readClaudeResponse(res);
+      const text = await readClaudeResponse(res,(data)=>trackAiUsage(data,"examples",requestInfo.request_id,requestInfo.session_id),"examples");
       const newSentence = parseClaudeJson(text);
       setter(prev => [...(prev || currentSentences), newSentence]);
       showToast("Primer dodat ✓");
@@ -954,11 +1118,12 @@ export default function VocabTracker() {
     if (already) { showToast("Već postoji u rečniku!", "#f59e0b"); setPopup(null); return; }
     setQuickAdding(true); setPopup(null);
     try {
+      const requestInfo=createAiRequest();
       const res = await fetch("/api/claude", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ task: "dictionary", max_tokens: 1600, messages: [{ role: "user", content: dictionaryPrompt(word.trim()) }] })
+        method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+        body: JSON.stringify({ ...requestInfo, task: "dictionary", model: aiSelectedModels.dictionary, max_tokens: 1600, messages: [{ role: "user", content: dictionaryPrompt(word.trim()) }] })
       });
-      const text = await readClaudeResponse(res);
+      const text = await readClaudeResponse(res,(data)=>trackAiUsage(data,"dictionary",requestInfo.request_id,requestInfo.session_id),"dictionary");
       const ai = parseClaudeJson(text);
       const row = await db.insert({ word: ai.wordEn || word.trim(), wordSr: ai.wordSr, translation: ai.wordSr, ipa: ai.ipa || "", partOfSpeech: ai.partOfSpeech, synonyms: ai.synonyms || [], sentences: ai.sentences, notes: "", imageUrl: null }, token);
       if (row) setWords(prev => [normalize(row), ...prev]);
@@ -1085,11 +1250,12 @@ export default function VocabTracker() {
     setCombineLoading(true); setCombineResult(null);
     try {
       const wordList = sel.map(w => w.word).join(", ");
+      const requestInfo=createAiRequest();
       const res = await fetch("/api/claude", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ task: "combine", max_tokens: 500, messages: [{ role: "user", content: `Write 3 natural English sentences that ALL use these words together: ${wordList}\nEach sentence must contain ALL the listed words. B1-B2 level.\nReply ONLY JSON array:\n[{"en":"sentence 1","sr":"srpski prevod"},{"en":"sentence 2","sr":"srpski prevod"},{"en":"sentence 3","sr":"srpski prevod"}]` }] })
+        method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+        body: JSON.stringify({ ...requestInfo, task: "combine", model: aiSelectedModels.combine, max_tokens: 500, messages: [{ role: "user", content: `Write 3 natural English sentences that ALL use these words together: ${wordList}\nEach sentence must contain ALL the listed words. B1-B2 level.\nReply ONLY JSON array:\n[{"en":"sentence 1","sr":"srpski prevod"},{"en":"sentence 2","sr":"srpski prevod"},{"en":"sentence 3","sr":"srpski prevod"}]` }] })
       });
-      const text = await readClaudeResponse(res);
+      const text = await readClaudeResponse(res,(data)=>trackAiUsage(data,"combine",requestInfo.request_id,requestInfo.session_id),"combine");
       setCombineResult({ words: sel.map(w => w.word), sentences: parseClaudeJson(text) });
     } catch (e) { showToast(e?.message || "Greška, pokušaj ponovo", "#ef4444"); }
     setCombineLoading(false);
@@ -1125,6 +1291,7 @@ export default function VocabTracker() {
         setAuthError("Registracija uspješna! Provjeri email i potvrdi nalog, zatim se prijavi.");
       } else if (data.access_token) {
         localStorage.setItem("sb_token", data.access_token);
+        endLoginSession(data.user.id,localStorage); // Fresh sign-in always begins a new session.
         setToken(data.access_token);
         setUser(data.user);
         const rows = await db.getAll(data.access_token);
@@ -1136,12 +1303,13 @@ export default function VocabTracker() {
 
   // v8 uses the existing /api/claude proxy. It does not expose any new API key.
   const requestAiLearning = async (prompt, maxTokens = 850, task = "story") => {
+    const requestInfo=createAiRequest();
     const response = await fetch("/api/claude", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ task, max_tokens: maxTokens,
+      method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+      body: JSON.stringify({ ...requestInfo, task, model: aiSelectedModels[task], max_tokens: maxTokens,
         messages: [{ role: "user", content: prompt }] })
     });
-    return readClaudeResponse(response);
+    return readClaudeResponse(response,(data)=>trackAiUsage(data,task,requestInfo.request_id,requestInfo.session_id),task);
   };
   const parseAiLearningJson = text => {
     const cleaned = text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
@@ -1389,7 +1557,7 @@ export default function VocabTracker() {
                   </div>
                 )}
               </div>
-              <button onClick={() => { supabaseAuth.signOut(token); localStorage.removeItem("sb_token"); setUser(null); setToken(null); setWords([]); }} style={{ background: "none", border: "1px solid var(--v-border)", color: "var(--v-muted)", padding: "4px 10px", borderRadius: 6, cursor: "pointer", fontSize: 11, fontFamily: "monospace" }}>odjavi se</button>
+              <button onClick={() => { supabaseAuth.signOut(token).catch(()=>{}); clearSignedInSession(user.id); }} style={{ background: "none", border: "1px solid var(--v-border)", color: "var(--v-muted)", padding: "4px 10px", borderRadius: 6, cursor: "pointer", fontSize: 11, fontFamily: "monospace" }}>odjavi se</button>
             </div>
           </div>
           <div className="vocab-topnav v9-navigation" style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 16 }}>
@@ -1806,6 +1974,109 @@ export default function VocabTracker() {
               {!allTags.length&&<div style={{color:"var(--v-muted)",padding:12}}>Još nema definisanih tagova.</div>}
             </div>
             <p style={{fontSize:12,color:"var(--v-muted)",marginBottom:0}}>Tag se može obrisati samo ako nije dodeljen nijednoj reči, radi zaštite postojećih oznaka. Već korišćeni tag možeš ukloniti u detaljima pojedinačne reči.</p>
+          </section>
+
+          <section className="v93-settings-card" style={{marginTop:20}}>
+            <div style={{display:"flex",alignItems:"baseline",justifyContent:"space-between",gap:12,flexWrap:"wrap"}}>
+              <h3 style={{margin:0,fontSize:20}}>🤖 AI modeli i potrošnja</h3>
+              <span style={{fontSize:12,color:"var(--v-muted)"}}>Podešavanja za tvoj nalog u ovom browseru</span>
+            </div>
+            <p style={{fontSize:13,color:"var(--v-muted)",lineHeight:1.6,marginTop:12}}>
+              Izaberi Claude model posebno za svaku AI funkciju. Promena važi za sledeći zahtev, bez menjanja koda. Haiku je najjeftiniji; Sonnet je dobar izbor za razgovor. Opus je značajno skuplji.
+            </p>
+            <div style={{display:"grid",gap:10,margin:"16px 0 22px"}}>
+              {AI_CATEGORIES.map(category=><div key={category.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,flexWrap:"wrap",padding:"11px 13px",background:"var(--v-elevated)",border:"1px solid var(--v-border)",borderRadius:10}}>
+                <label htmlFor={"model-"+category.id} style={{fontSize:13,color:"var(--v-text)",flex:"1 1 220px",fontWeight:600}}>{category.label}</label>
+                <select id={"model-"+category.id} aria-label={"Model za "+category.label} value={aiSelectedModels[category.id]||category.defaultModel}
+                  onChange={e=>changeAiModel(category.id,e.target.value)}
+                  style={{background:"var(--v-input)",color:"var(--v-text)",border:"1px solid var(--v-border)",padding:"9px 12px",borderRadius:8,minWidth:185,fontSize:12}}>
+                  {AI_MODEL_OPTIONS.map(model=><option key={model.id} value={model.id}>{model.label}</option>)}
+                </select>
+              </div>)}
+            </div>
+            <h4 style={{fontSize:16,margin:"4px 0 12px"}}>Potrošnja tokena i procenjena cena</h4>
+            <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(175px,1fr))",gap:10}}>
+              {[
+                ["Trenutna prijava",aiCurrentSessionUsage],
+                ["Ukupno za moj nalog",aiReportedUsage],
+                ["Ovog meseca",aiMonthlyUsage.find(row=>row.month===new Date().toISOString().slice(0,7))||emptyUsage()]
+              ].map(([name,usage])=><div key={name} style={{padding:15,border:"1px solid var(--v-border)",borderRadius:12,background:"var(--v-elevated)"}}>
+                <div style={{fontSize:12,color:"var(--v-muted)",marginBottom:8}}>{name}</div>
+                <div style={{fontSize:24,color:"var(--v-text)",fontWeight:700,fontVariantNumeric:"tabular-nums"}}>{(usage.input+usage.output).toLocaleString("sr-RS")}</div>
+                <div style={{fontSize:11,color:"var(--v-muted)",marginTop:5}}>Ulaz: {usage.input.toLocaleString("sr-RS")} · izlaz: {usage.output.toLocaleString("sr-RS")}</div>
+                <div style={{fontSize:12,color:"var(--v-accent)",fontWeight:700,marginTop:8}}>{aiMoney(usage.cost)} USD · {usage.calls} poziva</div>
+              </div>)}
+            </div>
+            <div style={{fontSize:12,color:aiCloudStatus==="ready"?"#22a36a":"#d97706",margin:"12px 0",lineHeight:1.6}}>
+              {aiCloudStatus==="ready"
+                ?"✓ Istorija naloga je povezana sa Supabase-om. Lokalni i sinhronizovani zapisi se ne dupliraju."
+                :aiCloudStatus==="loading"
+                  ?"Učitavam istoriju naloga iz Supabase-a…"
+                  :"⚠ Istorija naloga još nije dostupna: "+aiCloudStatus+" Trenutno vidiš samo evidenciju ovog browsera; za zbir između uređaja potrebno je primeniti SQL migraciju."}
+            </div>
+            <p style={{fontSize:12,color:"var(--v-muted)",lineHeight:1.55}}>
+              Sesija traje od prijave do ručne odjave ili isteka Supabase prijave i ne resetuje se osvežavanjem stranice.
+              Ukupna evidencija obuhvata nove AI pozive zabeležene od aktivacije praćenja i sve sinhronizovane lokalne zapise.
+              Ranije potrošene tokene nije moguće naknadno precizno rasporediti po mesecima.
+              Cena je procena na osnovu modela i input/output tokena, ne zvaničan obračun Anthropic-a.
+            </p>
+            <section style={{border:"1px solid var(--v-border)",borderRadius:13,padding:16,margin:"18px 0",background:"var(--v-elevated)"}}>
+              <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:10,flexWrap:"wrap"}}>
+                <div><h4 style={{fontSize:17,margin:"0 0 5px"}}>Potrošnja po mesecima</h4><div style={{fontSize:12,color:"var(--v-muted)"}}>Procenjeni trošak (USD) · jedan stubac = jedan mesec</div></div>
+                <select aria-label="Period prikaza AI potrošnje" value={aiUsageRange} onChange={e=>setAiUsageRange(e.target.value)}
+                  style={{background:"var(--v-input)",color:"var(--v-text)",border:"1px solid var(--v-border)",padding:"9px 10px",borderRadius:8}}>
+                  <option value="12m">Poslednjih 12 meseci</option><option value="all">Svi evidentirani meseci</option>
+                </select>
+              </div>
+              {aiVisibleMonths.length===0?<div style={{color:"var(--v-muted)",fontSize:13,padding:"26px 0",textAlign:"center"}}>Još nema zabeležene AI potrošnje.</div>:<>
+                <div role="img" aria-label="Grafikon mesečnih procenjenih AI troškova" style={{display:"flex",alignItems:"end",gap:12,padding:"22px 5px 4px",minHeight:165,overflowX:"auto"}}>
+                  {aiVisibleMonths.map(row=><div key={row.month} title={row.month+" · "+aiMoney(row.cost)} style={{flex:"1 0 60px",maxWidth:130,display:"flex",flexDirection:"column",alignItems:"center",gap:5}}>
+                    <span style={{fontSize:10,fontWeight:700,color:"var(--v-text)",fontVariantNumeric:"tabular-nums"}}>{aiMoney(row.cost)}</span>
+                    <div style={{height:125,width:"100%",display:"flex",alignItems:"end",justifyContent:"center",borderBottom:"1px solid var(--v-border)"}}>
+                      <div style={{height:Math.max(3,Math.round(row.cost/aiGraphMaximum*116))+"px",width:"65%",minWidth:20,background:"var(--v-accent)",opacity:.86,borderRadius:"6px 6px 0 0"}}/>
+                    </div>
+                    <span style={{fontSize:11,color:"var(--v-muted)"}}>{row.month.slice(5)+"/"+row.month.slice(2,4)}</span>
+                  </div>)}
+                </div>
+                <div style={{overflowX:"auto",marginTop:16}}>
+                  <table style={{borderCollapse:"collapse",width:"100%",fontSize:12,fontVariantNumeric:"tabular-nums"}}>
+                    <thead><tr style={{color:"var(--v-muted)",borderBottom:"1px solid var(--v-border)",textAlign:"right"}}>
+                      <th style={{textAlign:"left",padding:"10px 8px"}}>Mesec</th>
+                      <th style={{padding:"10px 8px"}}>Pozivi</th>
+                      <th style={{padding:"10px 8px"}}>Ulazni</th>
+                      <th style={{padding:"10px 8px"}}>Izlazni</th>
+                      <th style={{padding:"10px 8px"}}>Ukupno tokena</th>
+                      <th style={{padding:"10px 8px"}}>Trošak USD</th>
+                    </tr></thead>
+                    <tbody>{[...aiVisibleMonths].reverse().map(row=><tr key={row.month} style={{borderBottom:"1px solid var(--v-border)",textAlign:"right"}}>
+                      <td style={{textAlign:"left",padding:"10px 8px",color:"var(--v-text)",fontWeight:700}}>{row.month}</td>
+                      <td style={{padding:"10px 8px"}}>{row.calls}</td>
+                      <td style={{padding:"10px 8px"}}>{row.input.toLocaleString("sr-RS")}</td>
+                      <td style={{padding:"10px 8px"}}>{row.output.toLocaleString("sr-RS")}</td>
+                      <td style={{padding:"10px 8px",fontWeight:700}}>{(row.input+row.output).toLocaleString("sr-RS")}</td>
+                      <td style={{padding:"10px 8px",fontWeight:700,color:"var(--v-accent)"}}>{aiMoney(row.cost)}</td>
+                    </tr>)}</tbody>
+                  </table>
+                </div>
+              </>}
+            </section>
+            <div style={{borderTop:"1px solid var(--v-border)",paddingTop:17,marginTop:12}}>
+              <h4 style={{margin:"0 0 8px",fontSize:16}}>Preostali AI budžet (USD)</h4>
+              <div style={{fontSize:27,fontWeight:750,color:"var(--v-text)",marginBottom:6}}>{aiRemainingBudget===null?"Nije podešeno":aiMoney(aiRemainingBudget)}</div>
+              <p style={{fontSize:12,color:"var(--v-muted)",lineHeight:1.6,margin:"0 0 12px"}}>
+                Ovo je <strong>lokalna procena</strong>, a ne stvarni Anthropic kredit. Upiši iznos koji vidiš na Claude Console → Billing. Od te vrednosti oduzimamo procenu budućih AI poziva napravljenih u ovom browseru.
+              </p>
+              <div style={{display:"flex",flexWrap:"wrap",gap:8,alignItems:"center"}}>
+                <input aria-label="Preostali budžet u dolarima" type="number" min="0" max="1000000" step="0.01"
+                  value={aiBudgetInput} onChange={e=>setAiBudgetInput(e.target.value)} placeholder="npr. 5.00"
+                  style={{background:"var(--v-input)",color:"var(--v-text)",border:"1px solid var(--v-border)",padding:"10px 12px",borderRadius:9,width:150}}/>
+                <button type="button" onClick={setAiBalance} disabled={!aiBudgetInput.trim()}
+                  style={{background:"var(--v-action)",color:"#fff",border:"none",borderRadius:9,padding:"11px 15px",fontWeight:700,cursor:"pointer"}}>Postavi budžet</button>
+                <a href="https://platform.claude.com/settings/billing" target="_blank" rel="noopener noreferrer"
+                  style={{color:"var(--v-accent)",fontSize:12}}>Otvori Anthropic Billing ↗</a>
+              </div>
+            </div>
+            {aiSettingsNotice&&<p role="status" style={{fontSize:12,color:"var(--v-accent)",marginBottom:0}}>{aiSettingsNotice}</p>}
           </section>
         </main>
       )}
