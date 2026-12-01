@@ -1,0 +1,21 @@
+// Server-side source of truth for Claude models and per-task token limits.
+// Tune these settings without changing any React component.
+export const AI_MODELS = Object.freeze({
+  economy: process.env.CLAUDE_MODEL_ECONOMY || "claude-haiku-5-5",
+  quality: process.env.CLAUDE_MODEL_QUALITY || "claude-sonnet-5-5",
+});
+
+export const AI_TASKS = Object.freeze({
+  dictionary: { tier: "economy", maxTokens: 700 },
+  examples:   { tier: "economy", maxTokens: 280 },
+  combine:    { tier: "economy", maxTokens: 550 },
+  story:      { tier: "economy", maxTokens: 1400 },
+  cloze:      { tier: "economy", maxTokens: 1200 },
+  chat:       { tier: "quality", maxTokens: 260 },
+});
+
+export function resolveAiTask(task) {
+  const entry = Object.prototype.hasOwnProperty.call(AI_TASKS, task) ? AI_TASKS[task] : null;
+  if (!entry) return null;
+  return { model: AI_MODELS[entry.tier], maxTokens: entry.maxTokens };
+}
