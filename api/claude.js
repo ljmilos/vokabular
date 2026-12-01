@@ -25,6 +25,13 @@ export default async function handler(req, res) {
     const max_tokens = Number.isFinite(requested) && requested >= 64
       ? Math.min(Math.floor(requested), options.maxTokens) : options.maxTokens;
 
+    // Haiku 5.5 defaults to adaptive thinking. For simple JSON generation, disable it
+    // so thinking tokens do not exhaust the response budget before JSON is complete.
+    // Sonnet 5.5 does not accept thinking: disabled; retain its default behavior.
+    const generationOptions = options.model.startsWith("claude-haiku-5-5")
+      ? { thinking: { type: "disabled" } }
+      : { output_config: { effort: "low" } };
+
     const started = Date.now();
     const response = await fetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
@@ -33,7 +40,7 @@ export default async function handler(req, res) {
         "x-api-key": key,
         "anthropic-version": "2023-06-01",
       },
-      body: JSON.stringify({ model: options.model, max_tokens, messages }),
+      body: JSON.stringify({ model: options.model, max_tokens, messages, ...generationOptions }),
     });
     const data = await response.json().catch(() => ({ error: { message: "Invalid AI provider response." } }));
 
@@ -43,6 +50,8 @@ export default async function handler(req, res) {
       input_tokens: data.usage?.input_tokens ?? null,
       output_tokens: data.usage?.output_tokens ?? null,
       duration_ms: Date.now() - started,
+      stop_reason: data.stop_reason ?? null,
+      content_types: Array.isArray(data.content) ? data.content.map(item => item.type) : [],
     }));
 
     return res.status(response.status).json(data);
