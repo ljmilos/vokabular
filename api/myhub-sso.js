@@ -11,7 +11,28 @@ const equal=(a,b)=>typeof a==='string'&&typeof b==='string'&&Buffer.byteLength(a
 const fail=(message,status=400)=>Object.assign(Error(message),{status});
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let meta,jwks;
-async function discovery(){if(meta)return meta;const r=await fetch(issuer+'/.well-known/openid-configuration',{redirect:'error',signal:AbortSignal.timeout(8000)});if(!r.ok)throw Error('Discovery unavailable');const m=await r.json();if(m.issuer!==issuer)throw Error('Issuer mismatch');for(const k of ['authorization_endpoint','token_endpoint','jwks_uri','userinfo_endpoint']){if(!m[k]||new URL(m[k]).origin!==new URL(issuer).origin||new URL(m[k]).protocol!=='https:')throw Error('Untrusted endpoint');}return meta=m;}
+async function discovery(){
+ if(meta)return meta;
+ let m;
+ for(let attempt=0;attempt<2;attempt++){
+  try{
+   const r=await fetch(issuer+'/.well-known/openid-configuration',{redirect:'error',cache:'no-store',signal:AbortSignal.timeout(4500)});
+   if(!r.ok){if(r.status>=500||r.status===429)throw fail('OIDC_DISCOVERY_UNAVAILABLE',503);throw fail('OIDC_DISCOVERY_HTTP_ERROR',503);}
+   try{m=await r.json()}catch{throw fail('OIDC_DISCOVERY_INVALID',503)}
+   break;
+  }catch(e){
+   if(e.status&&e.message!=='OIDC_DISCOVERY_UNAVAILABLE')throw e;
+   if(attempt===1)throw fail('OIDC_DISCOVERY_UNAVAILABLE',503);
+   await new Promise(resolve=>setTimeout(resolve,300));
+  }
+ }
+ if(!m||m.issuer!==issuer)throw fail('OIDC_DISCOVERY_ISSUER_MISMATCH',503);
+ for(const k of ['authorization_endpoint','token_endpoint','jwks_uri','userinfo_endpoint']){
+  try{if(typeof m[k]!=='string'||new URL(m[k]).origin!==new URL(issuer).origin||new URL(m[k]).protocol!=='https:')throw Error()}
+  catch{throw fail('OIDC_DISCOVERY_ENDPOINT_INVALID',503)}
+ }
+ return meta=m;
+}
 async function validate(t){if(typeof t!=='string'||t.length>3500||! /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(t))throw fail('INVALID_SESSION',401);const m=await discovery();const {createRemoteJWKSet,jwtVerify}=await joseLib();jwks??=createRemoteJWKSet(new URL(m.jwks_uri));let p;try{p=(await jwtVerify(t,jwks,{issuer,audience:client,requiredClaims:['sub','iat','exp'],algorithms:['RS256','ES256','EdDSA']})).payload;}catch{throw fail('INVALID_SESSION',401);}const now=Math.floor(Date.now()/1000);if(typeof p.sub!=='string'||!Number.isInteger(p.iat)||p.iat>now+5||p.iat+300<=now||((Array.isArray(p.aud)&&p.aud.length>1||p.azp)&&p.azp!==client))throw fail('INVALID_SESSION',401);return p;}
 async function mapping(p){if(!process.env.MYHUB_SSO_DATABASE_URL)throw Error('Mapping service not configured');const {rows:[r]}=await (await getPool()).query('select external_user_id,revoked_before from myhub_vokabular.allowed_identity where subject=$1',[p.sub]);if(!r)throw fail('NO_LINK_OR_ASSIGNMENT',403);if(p.iat<=Number(r.revoked_before))throw fail('SESSION_REVOKED',401);return r;}
 let dataPool;
@@ -48,7 +69,7 @@ function dataView(data){
  return '<p class="ok">MyHub SSO i pristup postojećim Supabase podacima su potvrđeni.</p><p class="warning">Read-only pilot: izmene, SRS vežbanje i AI pozivi još koriste postojeću prijavu.</p><div class="metrics">'+stats+'</div><h2>Moje reči</h2><p>Prikaz do 100 najnovijih reči.</p><table><thead><tr><th>Reč</th><th>Prevod</th><th>Status</th></tr></thead><tbody>'+rows+'</tbody></table><a href="'+endpoint+'?op=data">Osveži</a><a href="'+endpoint+'?op=session">SSO identitet</a><a href="https://myhub-neon.vercel.app">MyHub</a><form action="'+endpoint+'?op=logout" method="post"><button>Odjavi SSO sesiju</button></form>';
 }
 function page(res,status,title,body){return res.status(status).send('<!doctype html><html lang="sr-Latn"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+esc(title)+'</title><style>body{font:16px system-ui;background:#111827;color:#e5e7eb;margin:0;padding:24px}main{max-width:650px;margin:7vh auto;background:#1f2937;border:1px solid #374151;border-radius:16px;padding:26px}h1{font-size:26px}p,dd{overflow-wrap:anywhere;line-height:1.5}dt{font-size:13px;color:#a5b4fc;margin-top:14px}dd{margin:4px 0 0}a,button{display:inline-block;padding:10px 14px;margin:6px 6px 0 0;background:#4f46e5;color:white;border:0;border-radius:8px;text-decoration:none;font:inherit;cursor:pointer}small{color:#a5b4fc}form{display:inline}.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:10px}.metric{background:#111827;padding:12px;border-radius:8px}.metric strong{display:block;font-size:24px;margin-top:5px}table{width:100%;border-collapse:collapse;text-align:left;table-layout:fixed}td,th{padding:9px;border-bottom:1px solid #374151;overflow-wrap:anywhere}.ok{color:#86efac}.warning{color:#fde68a}</style></head><body><main><small>VOKABULAR · MYHUB v0.4.3 · READ-ONLY PILOT</small><h1>'+esc(title)+'</h1>'+body+'</main></body></html>');}
-const messages={INVALID_SESSION:'Sesija je istekla ili nije validna.',SESSION_REVOKED:'MyHub sesija je opozvana.',NO_LINK_OR_ASSIGNMENT:'Nalog nije povezan ili Vokabular nije dodeljen.',INVALID_CALLBACK:'OIDC zahtev nije validan.',OIDC_DENIED:'Prijava je odbijena.'};
+const messages={OIDC_DISCOVERY_UNAVAILABLE:'Neon Auth OIDC servis trenutno nije dostupan. Pokušaj ponovo. (OIDC_DISCOVERY_UNAVAILABLE)',OIDC_DISCOVERY_HTTP_ERROR:'Neon Auth nije prihvatio discovery zahtev. (OIDC_DISCOVERY_HTTP_ERROR)',OIDC_DISCOVERY_INVALID:'Neon Auth je vratio neispravan discovery odgovor. (OIDC_DISCOVERY_INVALID)',OIDC_DISCOVERY_ISSUER_MISMATCH:'OIDC issuer se ne podudara sa konfiguracijom.',OIDC_DISCOVERY_ENDPOINT_INVALID:'OIDC endpoint nije validan.',INVALID_SESSION:'Sesija je istekla ili nije validna.',SESSION_REVOKED:'MyHub sesija je opozvana.',NO_LINK_OR_ASSIGNMENT:'Nalog nije povezan ili Vokabular nije dodeljen.',INVALID_CALLBACK:'OIDC zahtev nije validan.',OIDC_DENIED:'Prijava je odbijena.'};
 module.exports=async function handler(req,res){res.setHeader('Cache-Control','no-store');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('X-Frame-Options','DENY');res.setHeader('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");res.setHeader('Content-Type','text/html; charset=utf-8');const op=req.query?.op;
 try{
 if(op==='start'&&req.method==='GET'){const m=await discovery(),state=random(),nonce=random(),verifier=random();res.setHeader('Set-Cookie',[...clearAll(),cookie('state',state,300),cookie('nonce',nonce,300),cookie('verifier',verifier,300)]);const u=new URL(m.authorization_endpoint);u.search=new URLSearchParams({client_id:client,redirect_uri:redirect,response_type:'code',scope:'openid profile email',state,nonce,code_challenge:createHash('sha256').update(verifier).digest('base64url'),code_challenge_method:'S256',resource:origin});return res.redirect(302,u.href);}
