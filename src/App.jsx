@@ -1493,6 +1493,7 @@ export default function VocabTracker() {
           style={{ width: "100%", background: authLoading ? "var(--v-elevated)" : "var(--v-accent)", border: "none", color: "#fff", padding: "14px", borderRadius: 10, cursor: authLoading ? "default" : "pointer", fontSize: 15, fontFamily: "monospace", letterSpacing: 1, marginBottom: 16 }}>
           {authLoading ? "ČEKAJ..." : authView === "login" ? "PRIJAVI SE" : "REGISTRUJ SE"}
         </button>
+        {authView === "login" && <a href="/api/myhub-sso?op=start" style={{display:"block",textAlign:"center",padding:12,marginBottom:14,borderRadius:10,border:"1px solid var(--v-accent)",color:"var(--v-accent)",textDecoration:"none",fontWeight:600}}>Prijava preko MyHub-a (SSO test)</a>}
         <div style={{ textAlign: "center", fontSize: 13, color: "var(--v-muted)" }}>
           {authView === "login" ? "Nemaš nalog?" : "Već imaš nalog?"}
           <button onClick={() => { setAuthView(authView === "login" ? "register" : "login"); setAuthError(null); }}
