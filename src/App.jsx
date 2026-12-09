@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useMemo } from "react";
+import MyHubLink from "./MyHubLink.jsx";
 import { AI_MODEL_OPTIONS, AI_CATEGORIES, DEFAULT_AI_MODELS, emptyUsage, readAiSettings, saveAiModels, saveRemainingBudget, recordAiUsage } from "./ai-usage.mjs";
 import { ensureLoginSession, endLoginSession, getTokenExpiry, addLocalUsageEvent, readLocalUsageEvents, sumUsageEvents, usageByMonth, mergeById } from "./ai-usage-history.mjs";
 import { learningNeedWeight, learningProgressPercent } from "./mosaic-mastery.mjs";
@@ -1557,6 +1558,7 @@ export default function VocabTracker() {
                   </div>
                 )}
               </div>
+              <MyHubLink token={token} user={user} key={user.id}/>
               <button onClick={() => { supabaseAuth.signOut(token).catch(()=>{}); clearSignedInSession(user.id); }} style={{ background: "none", border: "1px solid var(--v-border)", color: "var(--v-muted)", padding: "4px 10px", borderRadius: 6, cursor: "pointer", fontSize: 11, fontFamily: "monospace" }}>odjavi se</button>
             </div>
           </div>
