@@ -29,6 +29,8 @@ function markAiExamples(sentences) {
 }
 
 const exampleText = s => typeof s === "string" ? s : s?.en || "";
+const MAX_TRANSLATION_REFRESHES = 5;
+const translationRefreshCount = s => Number.isInteger(s?.translation_refresh_count) ? Math.max(0, Math.min(MAX_TRANSLATION_REFRESHES, s.translation_refresh_count)) : 0;
 const exampleKey = text => text.trim().replace(/\s+/g, " ").toLowerCase();
 
 function ExampleActions({ busy, onGenerate, onManual, count }) {
@@ -201,15 +203,16 @@ const db = {
       body: JSON.stringify({ status, review_count: reviewCount + 1, learned_at: learnedAt || null })
     });
   },
-  async updateSentences(id, sentences, token) {
-    const response = await fetch(`${SUPABASE_URL}/rest/v1/vocabulary?id=eq.${id}`, {
+  async updateSentences(id, sentences, token, expectedSentences = null) {
+    const condition = expectedSentences === null ? "" : "&sentences=eq." + encodeURIComponent(JSON.stringify(expectedSentences));
+    const response = await fetch(`${SUPABASE_URL}/rest/v1/vocabulary?id=eq.${id}${condition}`, {
       method: "PATCH",
       headers: { "apikey": SUPABASE_KEY, "Authorization": `Bearer ${token}`, "Content-Type": "application/json", "Prefer": "return=representation" },
       body: JSON.stringify({ sentences })
     });
     if (!response.ok) throw new Error("Primeri nisu sačuvani u Supabase-u (" + response.status + ").");
     const rows = await response.json();
-    if (!Array.isArray(rows) || rows.length !== 1) throw new Error("Upis primera nije potvrđen u Supabase-u.");
+    if (!Array.isArray(rows) || rows.length !== 1) throw new Error(expectedSentences === null ? "Upis primera nije potvrđen u Supabase-u." : "Primeri su promenjeni u drugoj sesiji. Osveži stranicu pre ponovnog pokušaja.");
   },
   async updateTranslation(id, wordSr, token) {
     await fetch(`${SUPABASE_URL}/rest/v1/vocabulary?id=eq.${id}`, {
@@ -1026,8 +1029,8 @@ export default function VocabTracker() {
     finally { exampleLock.current = false; setRegenLoading(false); }
   };
 
-  const persistExampleList = async (word, next) => {
-    await db.updateSentences(word.id, next, token);
+  const persistExampleList = async (word, next, expected = (word.sentences?.length ? word.sentences : null)) => {
+    await db.updateSentences(word.id, next, token, expected);
     if (aiUsageUserRef.current !== user.id) return;
     setWords(prev => prev.map(w => w.id === word.id ? { ...w, sentences: next } : w));
     setSelected(prev => prev?.id === word.id ? { ...prev, sentences: next } : prev);
@@ -1062,10 +1065,19 @@ export default function VocabTracker() {
     const en = exampleText(example);
     if (!en.trim() || exampleLock.current) return false;
     const previous = typeof example === "object" ? example.sr || "" : "";
+    const used = translationRefreshCount(example);
+    if (used >= MAX_TRANSLATION_REFRESHES) {
+      showToast("Iskorišćeno je svih 5 ponovnih prevoda za ovaj primer.", "#f59e0b");
+      return false;
+    }
+    const reserved = { ...(typeof example === "object" ? example : {}), en, sr: previous, translation_refresh_count: used + 1 };
     exampleLock.current = true;
     setRegenLoading(true);
     setRefreshingExample({ scope, index });
     try {
+      // Reserve an attempt before requesting the provider. Even an unchanged
+      // or invalid provider response may consume tokens, so never refund it.
+      await saveTranslation(reserved, example);
       const requestInfo = createAiRequest();
       const res = await fetch("/api/claude", {
         method: "POST",
@@ -1086,8 +1098,8 @@ Previous Serbian translation: ${JSON.stringify(previous)}` }]
         showToast("AI je vratio isti prevod.", "#f59e0b");
         return false;
       }
-      const updated = { ...(typeof example === "object" ? example : {}), en, sr };
-      await saveTranslation(updated);
+      const updated = { ...reserved, sr };
+      await saveTranslation(updated, reserved);
       showToast("Novi prevod sačuvan ✓");
       return true;
     } catch (e) {
@@ -1350,7 +1362,10 @@ Previous Serbian translation: ${JSON.stringify(previous)}` }]
           <span title={s.source === "manual" ? "Rečenicu si uneo ti; prevod je generisao AI" : s.source === "ai" ? "Rečenicu je generisao AI" : "Postojeći primer (najverovatnije AI; poreklo ranije nije beleženo)"} style={{ color: s.source === "manual" ? "#16a34a" : "#ea580c", background: s.source === "manual" ? "rgba(22,163,74,0.13)" : "rgba(234,88,12,0.13)", fontWeight: 700, fontSize: 10, fontFamily: "monospace", borderRadius: 4, padding: "1px 4px", marginTop: 3, flexShrink: 0 }}>{s.source === "manual" ? "MOJ" : "AI"}</span>
           <span style={{ flex: 1 }}><ClickableSentence text={s.en || s} highlightTarget={word} /></span>
           <button onClick={() => speak(s.en || s)} title="Izgovori" style={{ background: "none", border: "none", cursor: "pointer", fontSize: 13, padding: "0 2px", opacity: 0.5, flexShrink: 0 }} onMouseEnter={e => e.target.style.opacity = 1} onMouseLeave={e => e.target.style.opacity = 0.5}>🔊</button>
-          {onRefresh && <button type="button" disabled={busy} onClick={() => onRefresh(i)} title={refreshing ? "Ponovo prevodim..." : "Generiši novi prevod"} aria-label={refreshing ? "Ponovo prevodim..." : "Generiši novi prevod"} style={{ background: "none", border: "none", cursor: busy ? "default" : "pointer", fontSize: 16, lineHeight: 1.2, padding: "0 2px", opacity: refreshing ? 1 : 0.65, flexShrink: 0, color: "var(--v-accentSoft)" }}>{refreshing ? "…" : "↻"}</button>}
+          {onRefresh && <span title={translationRefreshCount(s) >= MAX_TRANSLATION_REFRESHES ? "Dostignut limit: 5 od 5 ponovnih prevoda" : "Generiši novi prevod • Preostalo: " + (MAX_TRANSLATION_REFRESHES - translationRefreshCount(s)) + " od 5"} style={{display:"inline-flex",alignItems:"center",gap:2,flexShrink:0}}>
+            <button type="button" disabled={busy || translationRefreshCount(s) >= MAX_TRANSLATION_REFRESHES} onClick={() => onRefresh(i)} aria-label={refreshing ? "Ponovo prevodim..." : "Generiši novi prevod; preostalo " + (MAX_TRANSLATION_REFRESHES - translationRefreshCount(s)) + " od 5"} style={{ background: "none", border: "none", cursor: busy || translationRefreshCount(s) >= MAX_TRANSLATION_REFRESHES ? "default" : "pointer", fontSize: 16, lineHeight: 1.2, padding: "0 2px", opacity: refreshing ? 1 : translationRefreshCount(s) >= MAX_TRANSLATION_REFRESHES ? 0.3 : 0.65, color: "var(--v-accentSoft)" }}>{refreshing ? "…" : "↻"}</button>
+            <span aria-label="Preostalo pokušaja" style={{fontSize:10,color:"var(--v-muted)",fontFamily:"monospace"}}>{MAX_TRANSLATION_REFRESHES - translationRefreshCount(s)}/5</span>
+          </span>}
           <button disabled={busy} onClick={() => { setEditEn(s.en || s); setEditSr(s.sr || ""); setEditing(true); }} style={{ background: "none", border: "none", cursor: "pointer", fontSize: 12, padding: "0 2px", opacity: 0.5, flexShrink: 0, color: "var(--v-accentSoft)" }} onMouseEnter={e => e.target.style.opacity = 1} onMouseLeave={e => e.target.style.opacity = 0.5}>✎</button>
           <button disabled={busy} onClick={() => onDelete(i)} style={{ background: "none", border: "none", cursor: "pointer", fontSize: 12, padding: "0 2px", opacity: 0.5, flexShrink: 0, color: "#ef4444" }} onMouseEnter={e => e.target.style.opacity = 1} onMouseLeave={e => e.target.style.opacity = 0.5}>✕</button>
         </div>
@@ -1786,7 +1801,7 @@ Previous Serbian translation: ${JSON.stringify(previous)}` }]
                 </div>
                 {aiData.sentences?.map((s, i) => <SentenceCard key={i} s={s} i={i} word={wordInput} busy={regenLoading}
                   refreshing={refreshingExample?.scope === "new-word" && refreshingExample.index === i}
-                  onRefresh={idx => refreshExampleTranslation(aiData.wordEn || wordInput, s, idx, updated => setAiData(prev => prev?.sentences?.[idx] === s ? { ...prev, sentences: prev.sentences.map((x, j) => j === idx ? updated : x) } : prev), "new-word")}
+                  onRefresh={idx => refreshExampleTranslation(aiData.wordEn || wordInput, s, idx, (updated, expected) => setAiData(prev => prev?.sentences?.[idx] === expected ? { ...prev, sentences: prev.sentences.map((x, j) => j === idx ? updated : x) } : prev), "new-word")}
                   onDelete={idx => setAiData(prev => ({ ...prev, sentences: prev.sentences.filter((_, j) => j !== idx) }))} onUpdate={(idx, updated) => setAiData(prev => ({ ...prev, sentences: prev.sentences.map((x, j) => j === idx ? updated : x) }))} />)}
               </div>
             </div>
@@ -1895,7 +1910,7 @@ Previous Serbian translation: ${JSON.stringify(previous)}` }]
                 onManual={raw => addManualExample(selected, raw)} />
               {(selected.sentences || []).map((s, i) => <SentenceCard key={i} s={s} i={i} word={selected.word} busy={regenLoading}
                 refreshing={refreshingExample?.scope === selected.id && refreshingExample.index === i}
-                onRefresh={idx => refreshExampleTranslation(selected.word, s, idx, updated => persistExampleList(selected, selected.sentences.map((x, j) => j === idx ? updated : x)), selected.id)}
+                onRefresh={idx => refreshExampleTranslation(selected.word, s, idx, (updated, expected) => persistExampleList(selected, selected.sentences.map((x, j) => j === idx ? updated : x), selected.sentences.map((x, j) => j === idx ? expected : x)), selected.id)}
                 onDelete={idx => changeSavedExamples(selected, selected.sentences.filter((_, j) => j !== idx))}
                 onUpdate={(idx, updatedS) => changeSavedExamples(selected, selected.sentences.map((x, j) => j === idx ? updatedS : x))} />)}
             </div>
