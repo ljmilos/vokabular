@@ -56,8 +56,14 @@ async function supabaseMagicLink(uuid,accessToken){
  }catch{throw fail('SUPABASE_SSO_LINK_FAILED',503);}
  if(!response.ok)throw fail('SUPABASE_SSO_LINK_FAILED',503);
  const link=await response.json().catch(()=>null);
- if(typeof link?.action_link!=='string'||!link.action_link.startsWith(origin+'/'))throw fail('SUPABASE_SSO_LINK_FAILED',503);
- return link.action_link;
+ const actionLink=typeof link?.action_link==='string'?link.action_link:'';
+ let valid=false;
+ try{
+  const parsed=new URL(actionLink);
+  valid=parsed.protocol==='https:'&&parsed.hostname==='evajlksybjhnqvrykimf.supabase.co'&&parsed.pathname==='/auth/v1/verify';
+ }catch{}
+ if(!valid)throw fail('SUPABASE_SSO_LINK_FAILED',503);
+ return actionLink;
 }
 let dataPool;
 async function getDataPool(){
