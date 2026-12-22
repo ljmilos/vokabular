@@ -820,6 +820,7 @@ export default function VocabTracker() {
 
   useEffect(() => {
     const hash = window.location.hash;
+    const isMyHubSso = new URLSearchParams(window.location.search).get("myhub_sso") === "1";
     if (hash.includes("access_token=")) {
       const params = new URLSearchParams(hash.replace("#", ""));
       const accessToken = params.get("access_token");
@@ -833,7 +834,7 @@ export default function VocabTracker() {
             setToken(accessToken);
             const rows = await db.getAll(accessToken).catch(() => null);
             if (Array.isArray(rows)) setWords(rows.map(normalize));
-            setEmailConfirmed(true);
+            if (!isMyHubSso) setEmailConfirmed(true);
           } else {
             localStorage.removeItem("sb_token");
             setAuthError("MyHub prijava nije mogla da se potvrdi u Vokabularu.");
