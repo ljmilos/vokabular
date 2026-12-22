@@ -670,6 +670,7 @@ export default function VocabTracker() {
 
   // A login session spans page refreshes, but ends on logout or token expiry.
   const clearSignedInSession = (userId) => {
+    fetch("/api/myhub-sso?op=logout",{method:"POST",credentials:"same-origin",redirect:"follow"}).catch(()=>{});
     endLoginSession(userId,window.localStorage);
     window.localStorage.removeItem("sb_token");
     setUser(null);
@@ -823,9 +824,22 @@ export default function VocabTracker() {
       const params = new URLSearchParams(hash.replace("#", ""));
       const accessToken = params.get("access_token");
       if (accessToken) {
-        window.history.replaceState(null, "", window.location.pathname);
-        setEmailConfirmed(true);
-        setLoading(false);
+        (async () => {
+          window.history.replaceState(null, "", window.location.pathname);
+          localStorage.setItem("sb_token", accessToken);
+          const u = await supabaseAuth.getUser(accessToken).catch(() => null);
+          if (u?.id) {
+            setUser(u);
+            setToken(accessToken);
+            const rows = await db.getAll(accessToken).catch(() => null);
+            if (Array.isArray(rows)) setWords(rows.map(normalize));
+            setEmailConfirmed(true);
+          } else {
+            localStorage.removeItem("sb_token");
+            setAuthError("MyHub prijava nije mogla da se potvrdi u Vokabularu.");
+          }
+          setLoading(false);
+        })();
         return;
       }
     }
@@ -1666,7 +1680,7 @@ Other existing translations (avoid duplicates): ${JSON.stringify(existingTransla
           style={{ width: "100%", background: authLoading ? "var(--v-elevated)" : "var(--v-accent)", border: "none", color: "#fff", padding: "14px", borderRadius: 10, cursor: authLoading ? "default" : "pointer", fontSize: 15, fontFamily: "monospace", letterSpacing: 1, marginBottom: 16 }}>
           {authLoading ? "ČEKAJ..." : authView === "login" ? "PRIJAVI SE" : "REGISTRUJ SE"}
         </button>
-        {authView === "login" && <a href="/api/myhub-sso?op=start" style={{display:"block",textAlign:"center",padding:12,marginBottom:14,borderRadius:10,border:"1px solid var(--v-accent)",color:"var(--v-accent)",textDecoration:"none",fontWeight:600}}>Prijava preko MyHub-a (SSO test)</a>}
+        {authView === "login" && <a href="/api/myhub-sso?op=start" style={{display:"block",textAlign:"center",padding:12,marginBottom:14,borderRadius:10,border:"1px solid var(--v-accent)",color:"var(--v-accent)",textDecoration:"none",fontWeight:600}}>Prijava preko MyHub-a</a>}
         <div style={{ textAlign: "center", fontSize: 13, color: "var(--v-muted)" }}>
           {authView === "login" ? "Nemaš nalog?" : "Već imaš nalog?"}
           <button onClick={() => { setAuthView(authView === "login" ? "register" : "login"); setAuthError(null); }}
